@@ -39,6 +39,8 @@ Slideshows are created with `videotool slideshow` (50 fps by default): see [docs
 
 Videos can be flipped (left/right or top/bottom) with `videotool flip`: see [docs/videotool-flip.md](docs/videotool-flip.md).
 
+`audiotool lib` renames audio files from their tags and maintains links to audio files: see [docs/audiotool-lib.md](docs/audiotool-lib.md).
+
 The volume of audio and video files can be changed, or normalized across a batch of files to their average, with `audiotool volume` / `videotool volume`: see [docs/audiotool-volume.md](docs/audiotool-volume.md).
 
 `volume`, `rotate`, `flip` and `denoise` keep a backup of the files they modify in place, and `--restore` puts them back: see [docs/restore.md](docs/restore.md).
