@@ -18,33 +18,46 @@
 # Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #
 
-# This script encodes an album art image
-# in an MP3 file
-# or a set of MP3 files (an album)
-# The image is rescaled to 512x512 if too big
-
-"""Tool that adds an album art to audio files"""
+"""Tool that adds an album art to audio files: a given image, the one of their folder, or the one of their album found on the internet"""
 
 import argparse
-import mediatools.utilities as util
-import mediatools.audiofile as audio
+import re
+import sys
 
-DEFAULT_RESCALING = "512x512"
+import mediatools.utilities as util
+from mediatools import cover_art
+
+DEFAULT_RESCALING = "x".join(str(v) for v in cover_art.COVER_SIZE)
+
+
+def parse_size(value: str) -> tuple[int, int]:
+    """Converts a size WxH to a (width, height) tuple. Raises an ArgumentTypeError if it is invalid"""
+    match = re.fullmatch(r"([1-9]\d*)x([1-9]\d*)", value.strip().lower())
+    if not match:
+        msg = f"invalid size '{value}', expected WxH, eg {DEFAULT_RESCALING}"
+        raise argparse.ArgumentTypeError(msg)
+    return int(match[1]), int(match[2])
 
 
 def main() -> None:
-    """Adds an image as the album art of audio files"""
+    """Adds an album art to audio files. Exits with code 1 if some files got none"""
     util.init("album-art")
-    parser = argparse.ArgumentParser(description="Adds album art to audio files")
-    parser.add_argument(util.INPUT_FILES, metavar="N", type=str, nargs="+", help="List of files to mux")
-    parser.add_argument("--scale", help=f"Rescaling of image, {DEFAULT_RESCALING} by default", required=False)
+    parser = argparse.ArgumentParser(
+        description="Adds an album art to audio files: the given image, else the JPG file of their folder, "
+        "else the cover of their album found on the internet and saved as folder.jpg"
+    )
+    parser.add_argument(
+        util.INPUT_FILES, metavar="N", type=str, nargs="+", help="Audio files and/or directories, optionally with the image to use as cover"
+    )
+    parser.add_argument(
+        "--scale", type=parse_size, help=f"Size of the embedded image, {DEFAULT_RESCALING} by default. It is cropped if its proportions differ"
+    )
     util.add_verbosity_arg(parser)
     util.add_hw_accel_arg(parser)
-    kwargs = util.parse_media_args(parser)
+    kwargs = util.parse_media_args(parser, expand_inputs=False)
 
-    files = kwargs[util.INPUT_FILES]
-    scale = kwargs.get("scale", DEFAULT_RESCALING)
-    audio.album_art(*files, scale=scale)
+    if not cover_art.apply_album_art(kwargs[util.INPUT_FILES], size=kwargs.get("scale", cover_art.COVER_SIZE)):
+        sys.exit(1)
 
 
 if __name__ == "__main__":
