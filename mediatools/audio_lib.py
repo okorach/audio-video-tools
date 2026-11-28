@@ -21,6 +21,7 @@
 """Tool that checks the names of the audio files of a directory and fixes the links to the files that moved"""
 
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -29,6 +30,8 @@ import mediatools.audiofile as audio
 import mediatools.utilities as util
 import utilities.file as fil
 from mediatools import log, metacopy
+
+_FORBIDDEN_CHARS_RE: re.Pattern = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
 def search_on_other_drives(file: str) -> str | None:
@@ -43,19 +46,33 @@ def search_on_other_drives(file: str) -> str | None:
     return None
 
 
+def library_name(file: str) -> str | None:
+    """Returns the library name of an audio file, '<title> - <artist>.<extension>', None (with a warning) if it has no title or no artist tag.
+    The characters that are not allowed in file names are replaced by _"""
+    f = audio.AudioFile(file)
+    f.get_tags()
+    if not f.title or not f.artist:
+        log.logger.warning("File %s has no title or no artist tag", file)
+        return None
+    return _FORBIDDEN_CHARS_RE.sub("_", f"{f.title} - {f.artist}.{fil.extension(file)}")
+
+
 def __check_file_name(file: str) -> None:
-    """Renames an audio file as '<title> - <artist>.<extension>'"""
+    """Renames an audio file as '<title> - <artist>.<extension>'. No existing file is overwritten"""
     if not fil.is_audio_file(file):
         return
-    f = audio.AudioFile(file)
-    p = Path(file)
-    new_name = f"{p.parent}{os.sep}{f.title} - {f.artist}.{fil.extension(file)}"
+    name = library_name(file)
+    if name is None:
+        return
+    new_name = os.path.join(os.path.dirname(file), name)
     if new_name == file:
         return
-    try:
-        os.rename(file, new_name)
-    except FileExistsError:
-        pass
+    # samefile: a change of case only is not a name conflict on Windows
+    if os.path.exists(new_name) and not Path(new_name).samefile(file):
+        log.logger.warning("Can't rename %s: %s already exists", file, new_name)
+        return
+    log.logger.info("Renaming %s into %s", file, new_name)
+    os.rename(file, new_name)
 
 
 def fix_symlink(symlink: str, target_file: str) -> str | None:
@@ -69,6 +86,26 @@ def fix_symlink(symlink: str, target_file: str) -> str | None:
         os.remove(symlink)
         fil.create_link(target_file, symlink)
     return target_file
+
+
+def __copy_link_target(symlink: str, directory: str) -> None:
+    """Copies the audio file targeted by a link into the directory, as '<title> - <artist>.<extension>', after fixing the link if its target
+    moved. No existing file is overwritten"""
+    target = fil.read_link(symlink)
+    if not os.path.isfile(target):
+        target = fix_symlink(symlink, target)
+    if target is None or not fil.is_audio_file(target):
+        return
+    log.logger.info("Symlink %s --> Target = %s", symlink, target)
+    name = library_name(target)
+    if name is None:
+        return
+    copy = os.path.join(directory, name)
+    if os.path.exists(copy):
+        log.logger.info("Not copying %s: %s already exists", target, copy)
+        return
+    shutil.copy(target, copy)
+    metacopy.copy_date_and_geotag(target, copy)
 
 
 def main() -> None:
@@ -85,21 +122,11 @@ def main() -> None:
     if directory is None:
         print(f"Usage: {fil.basename(me)} [-v CRITICAL|ERROR|WARNING|INFO|DEBUG] <directory>")
         sys.exit(1)
-    for symlink in fil.dir_list(directory, recurse=False):
-        if not fil.is_link(symlink):
-            __check_file_name(symlink)
-            continue
-        tgt = fil.read_link(symlink)
-        if not os.path.isfile(tgt):
-            tgt = fix_symlink(tgt, symlink)
-        log.logger.info("Symlink %s --> Target = %s", symlink, tgt)
-        f = audio.AudioFile(tgt)
-        if f.title is None or f.artist is None:
-            log.logger.warning("Can't copy file because %s has empty title or artist", tgt)
+    for file in fil.dir_list(directory, recurse=False):
+        if fil.is_link(file):
+            __copy_link_target(file, directory)
         else:
-            copy = directory + os.path.sep + f.title + " - " + f.artist + ".mp3"
-            shutil.copy(tgt, copy)
-            metacopy.copy_date_and_geotag(tgt, copy)
+            __check_file_name(file)
     sys.exit(0)
 
 
