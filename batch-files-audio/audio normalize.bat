@@ -18,4 +18,13 @@
 :: Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 ::
 
+setlocal
+if "%~1"=="" goto ask
 audiotool volume -i %* --normalize --audio_only
+goto :eof
+
+:ask
+set "paths="
+set /p "paths=Folders or disk drives to normalize, space separated, eg: D:\ or D:\Music E:\Photos ? "
+if not defined paths goto :eof
+audiotool volume -i %paths% --normalize --audio_only

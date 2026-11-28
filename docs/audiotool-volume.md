@@ -49,7 +49,7 @@ audiotool volume -i E:\Musique --normalize --threshold 1.5 -o report.csv
 
 A large gain applied to a quiet file whose peaks are already high can clip it: check such files, the original is in the backup.
 
-`--audio_only` ignores the video files, eg in a directory holding both music and videos (the "audio normalize.bat" batch file uses it).
+`--audio_only` ignores the video files, eg in a directory holding both music and videos (the "audio normalize.bat" batch file uses it, and asks for the folders or drives when none is dragged on it).
 
 ## Undoing a normalization
 
