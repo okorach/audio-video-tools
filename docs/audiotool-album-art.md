@@ -30,17 +30,19 @@ audiotool album-art [--scale WxH] [-v CRITICAL|ERROR|WARNING|INFO|DEBUG] <files 
 
 - An image given with the audio files is applied to all of them: `audiotool album-art cover.png D:\Music\Album`.
 - Otherwise each folder is processed by itself (the directories are searched recursively):
-  - If it has a JPG file, it is used. With several of them, `folder.jpg`, `cover.jpg` or `front.jpg` is used (in this order), and nothing
-    is done if there is none of these.
-  - If it has no JPG file, the cover of the album is searched on the internet, saved as `folder.jpg` (600x600) and applied.
+  - If it has a JPG file, it is used. With several of them, `folder.jpg`, `cover.jpg`, `front.jpg` or `<Artist> - <Album>.cover.jpg` is used
+    (in this order), and nothing is done if there is none of these.
+  - If it has no JPG file, the cover of the album is searched on the internet, saved as `<Artist> - <Album>.cover.jpg` (600x600) and applied. The characters
+    forbidden in file names are replaced by `_`.
 
 ## Search on the internet
 
 The album is identified from the tags of the files: most of them must have the album tag, and all those that have it the same one. The artist
 is the album artist, else the artist of most of the files, else `Various Artists`.
 
-The cover comes from [MusicBrainz](https://musicbrainz.org) and the [Cover Art Archive](https://coverartarchive.org): the album and artist
-names are sent to them. Only a release with the same album name (case, accents, punctuation and a final part between brackets such as
+The cover is searched on [MusicBrainz](https://musicbrainz.org) and the [Cover Art Archive](https://coverartarchive.org), then, if none is
+found there (or if they fail), on [Deezer](https://www.deezer.com) and then on iTunes. The album and artist names are sent to the sources
+that are searched. Only a release with the same album name (case, accents, punctuation and a final part between brackets such as
 `(Remastered)` are ignored) and the same artist is accepted, and only a square image.
 
 ## Embedding

@@ -18,10 +18,11 @@
 # Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #
 
-"""Tests of the album covers and of the album-art tool. The internet is never accessed: MusicBrainz is mocked"""
+"""Tests of the album covers and of the album-art tool. The internet is never accessed: MusicBrainz, Deezer and iTunes are mocked"""
 
 import argparse
 import io
+import json
 import os
 import subprocess
 from collections.abc import Iterator
@@ -37,6 +38,8 @@ from PIL import Image
 
 import mediatools.utilities as util
 from mediatools import album_art, cover_art
+
+HTTP_GET = cover_art._http_get  # The real function: the tests mock it
 
 
 def picture(width: int = 800, height: int = 800, image_format: str = "JPEG") -> bytes:
@@ -70,6 +73,18 @@ def embedded(file: str) -> list[bytes]:
     if extension == "m4a":
         return [bytes(c) for c in MP4(file).tags.get("covr", [])]
     return mutagen.File(file).get("metadata_block_picture", [])
+
+
+def answer(payload: dict) -> bytes:
+    """Returns the content of the answer to a search"""
+    return json.dumps(payload).encode()
+
+
+@pytest.fixture(name="stores", autouse=True)
+def fixture_stores() -> Iterator[mock.MagicMock]:
+    """Mocks the requests to Deezer and iTunes: nothing is found"""
+    with mock.patch.object(cover_art, "_http_get", return_value=b"{}") as get:
+        yield get
 
 
 @pytest.fixture(name="musicbrainz")
@@ -157,11 +172,50 @@ def test_download_cover_failures(musicbrainz: mock.MagicMock) -> None:
     assert cover_art.download_cover("Sade", "Love Deluxe") is None
 
 
+def test_download_cover_from_deezer(musicbrainz: mock.MagicMock, stores: mock.MagicMock) -> None:
+    """Without a cover on MusicBrainz, the one of the album with the exact name on Deezer is used, never a placeholder or another album"""
+    musicbrainz.image.side_effect = cover_art.musicbrainzngs.ResponseError()
+    albums = [
+        {"title": "Love Deluxe", "artist": {"name": "Sade"}, "cover_xl": "https://x/images/cover//1000.jpg"},
+        {"title": "Love Deluxe (Anniversary)", "artist": {"name": "Sade"}, "cover_xl": "https://x/anniversary.jpg"},
+        {"title": "Promise", "artist": {"name": "Sade"}, "cover_xl": "https://x/promise.jpg"},
+        {"title": "Love Deluxe", "artist": {"name": "Sade"}, "cover_xl": "https://x/album.jpg"},
+    ]
+    stores.side_effect = [answer({"data": albums}), picture(1000, 1000)]
+    assert size_of(cover_art.download_cover("Sade", "Love Deluxe")) == (600, 600)
+    assert [c.args[0] for c in stores.call_args_list] == [cover_art._DEEZER_URL, "https://x/album.jpg"]
+
+
+def test_download_cover_from_itunes(musicbrainz: mock.MagicMock, stores: mock.MagicMock) -> None:
+    """When MusicBrainz and Deezer fail, the large cover of iTunes is used. Failed and non square downloads are skipped"""
+    musicbrainz.side_effect = cover_art.musicbrainzngs.NetworkError()
+    albums = [{"artistName": "Sade", "collectionName": "Love Deluxe", "artworkUrl100": f"https://x/{i}/100x100bb.jpg"} for i in range(3)]
+    stores.side_effect = [
+        OSError("unreachable"),
+        answer({"results": albums}),
+        TimeoutError(),
+        picture(1000, 600),
+        picture(1200, 1200),
+    ]
+    assert size_of(cover_art.download_cover("Sade", "Love Deluxe")) == (600, 600)
+    assert stores.call_args.args[0] == "https://x/2/1200x1200bb.jpg"
+
+
+def test_http_get() -> None:
+    """Only HTTPS resources are read, with the parameters in the URL"""
+    with mock.patch.object(cover_art.urllib.request, "urlopen") as urlopen:
+        urlopen.return_value.__enter__.return_value.read.return_value = b"data"
+        assert HTTP_GET("https://x/search", {"q": "a b"}) == b"data"
+    assert urlopen.call_args.args[0].full_url == "https://x/search?q=a+b"
+    with pytest.raises(ValueError, match="HTTPS"):
+        HTTP_GET("file:///etc/passwd")
+
+
 def test_download_stores_the_cover_and_applies_it(tmp_path: Path, musicbrainz: mock.MagicMock) -> None:
-    """A folder without JPG gets folder.jpg in 600x600, embedded in its files. The next run uses it without the internet"""
+    """A folder without JPG gets '<artist> - <album>.cover.jpg' in 600x600, embedded in its files. The next run uses it without the internet"""
     files = [song(tmp_path / f"{i}.mp3", album="Love Deluxe", artist="Sade") for i in range(2)]
     assert cover_art.apply_album_art([str(tmp_path)])
-    cover = (tmp_path / "folder.jpg").read_bytes()
+    cover = (tmp_path / "Sade - Love Deluxe.cover.jpg").read_bytes()
     assert size_of(cover) == (600, 600)
     assert all(embedded(f) == [cover] for f in files)
     assert cover_art.apply_album_art(files)
@@ -170,7 +224,15 @@ def test_download_stores_the_cover_and_applies_it(tmp_path: Path, musicbrainz: m
 
 @pytest.mark.parametrize(
     ("images", "used"),
-    [(["x.jpg"], "x.jpg"), (["a.jpg", "Cover.JPG"], "Cover.JPG"), (["cover.jpg", "folder.jpeg"], "folder.jpeg"), (["a.jpg", "b.jpg"], None)],
+    [
+        (["x.jpg"], "x.jpg"),
+        (["a.jpg", "Cover.JPG"], "Cover.JPG"),
+        (["cover.jpg", "folder.jpeg"], "folder.jpeg"),
+        (["a.jpg", "b.jpg"], None),
+        (["a.jpg", "X - Y.cover.jpg"], "X - Y.cover.jpg"),
+        (["X - Y.cover.jpg", "folder.jpg"], "folder.jpg"),
+        (["X - Y.cover.jpg", "X - Z.cover.jpg"], None),
+    ],
 )
 def test_folder_cover_uses_the_jpg_of_the_folder(tmp_path: Path, musicbrainz: mock.MagicMock, images: list[str], used: str | None) -> None:
     """The JPG of the folder is used and not modified, without searching the internet"""
@@ -180,6 +242,11 @@ def test_folder_cover_uses_the_jpg_of_the_folder(tmp_path: Path, musicbrainz: mo
         cover = cover_art.folder_cover(str(tmp_path), [])
     assert cover == (None if used is None else (tmp_path / used).read_bytes())
     musicbrainz.assert_not_called()
+
+
+def test_cover_file_name_has_no_forbidden_character() -> None:
+    """The characters forbidden in file names are replaced"""
+    assert cover_art.cover_file_name("AC/DC", 'Who: "Made" Who?') == "AC_DC - Who_ _Made_ Who_.cover.jpg"
 
 
 def test_each_folder_has_its_cover(tmp_path: Path, musicbrainz: mock.MagicMock) -> None:
@@ -192,7 +259,7 @@ def test_each_folder_has_its_cover(tmp_path: Path, musicbrainz: mock.MagicMock) 
     assert not cover_art.apply_album_art([str(tmp_path)])
     assert len(embedded(good)) == 1
     assert embedded(untagged) == []
-    assert not (unknown / "folder.jpg").exists()
+    assert not list(unknown.glob("*.jpg"))
     musicbrainz.assert_called_once()
 
 
