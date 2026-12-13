@@ -34,6 +34,9 @@ audiotool album-art [--scale WxH] [-v CRITICAL|ERROR|WARNING|INFO|DEBUG] <files 
     (in this order), and nothing is done if there is none of these.
   - If it has no JPG file, the cover of the album is searched on the internet, saved as `<Artist> - <Album>.cover.jpg` (600x600) and applied. The characters
     forbidden in file names are replaced by `_`.
+  - If it has no JPG file and its album can't be identified (see below), the album of each file is guessed: from its own album and artist
+    tags if it has them, else from its name, assuming `<artist> - <title>.mp3` (or m4a, flac...), optionally with a track number before the
+    artist (`01. `). The cover is applied to the file and **not saved** in the folder.
 
 ## Search on the internet
 
@@ -44,6 +47,14 @@ The cover is searched on [MusicBrainz](https://musicbrainz.org) and the [Cover A
 found there (or if they fail), on [Deezer](https://www.deezer.com) and then on iTunes. The album and artist names are sent to the sources
 that are searched. Only a release with the same album name (case, accents, punctuation and a final part between brackets such as
 `(Remastered)` are ignored) and the same artist is accepted, and only a square image.
+
+## Guessing the album from the file name
+
+The track is searched on MusicBrainz (only its albums are kept, not the singles, compilations and live albums, the oldest first), then on
+Deezer and iTunes (the albums before the singles). As for the albums, the artist and the title must be the same as the ones of the file
+(case, accents, punctuation and a final part between brackets are ignored), so a track whose name is spelled differently on the internet
+gets no cover rather than a wrong one. A track can be on several albums: the oldest album is used. The artist and title are sent to the
+sources that are searched.
 
 ## Embedding
 

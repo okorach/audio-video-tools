@@ -45,6 +45,8 @@ import mediatools.utilities as util
 import utilities.file as fil
 from mediatools import log, metacopy, version
 
+Cache = dict[tuple[str, str, str], bytes | None]
+
 COVER_SIZE: tuple[int, int] = (600, 600)  # Size of the covers downloaded and, by default, of the embedded ones
 COVER_SUFFIX: str = ".cover"  # A downloaded cover is stored as "<artist> - <album>.cover.jpg"
 VARIOUS_ARTISTS: str = "Various Artists"
@@ -55,7 +57,10 @@ _BRACKETS_RE: re.Pattern = re.compile(r"\s*[\(\[][^\(\)\[\]]*[\)\]]\s*$")
 _MAX_CANDIDATES: int = 10
 _TIMEOUT: int = 15  # Seconds
 _DEEZER_URL: str = "https://api.deezer.com/search/album"
+_DEEZER_TRACK_URL: str = "https://api.deezer.com/search/track"
 _ITUNES_URL: str = "https://itunes.apple.com/search"
+_TRACK_NUMBER_RE: re.Pattern = re.compile(r"^\d{1,3}\s*[-.)]\s*")  # "01. ", "01 - ", "1-"
+_BACKUP_RE: re.Pattern = re.compile(r"\.before_\w+$")  # Backup left by the volume tool
 _NETWORK_ERRORS: tuple[type[Exception], ...] = (OSError, http.client.HTTPException, ValueError)
 _SQUARE_TOLERANCE: float = 0.03  # Scanned covers are rarely perfectly square
 
@@ -176,11 +181,30 @@ def _http_get(url: str, params: dict[str, str] | None = None) -> bytes:
 
 def _search_deezer(artist: str, album: str) -> list[tuple[str, str, str]]:
     """Returns the (artist, album, cover URL) of the albums found on Deezer"""
-    query = f'artist:"{artist.replace(chr(34), " ")}" album:"{_simplify(album).replace(chr(34), " ")}"'
-    found = json.loads(_http_get(_DEEZER_URL, {"q": query, "limit": str(_MAX_CANDIDATES)}))
+    found = json.loads(_http_get(_DEEZER_URL, {"q": _deezer_query(artist, "album", _simplify(album)), "limit": str(_MAX_CANDIDATES)}))
     albums = [(a.get("artist", {}).get("name", ""), a.get("title", ""), a.get("cover_xl") or "") for a in found.get("data", [])]
     # An album without a cover has a placeholder image, with an empty identifier in its URL
     return [a for a in albums if "/cover//" not in a[2]]
+
+
+def _deezer_query(artist: str, field: str, value: str) -> str:
+    """Returns the Deezer query of an artist and of an album or a track"""
+    return f'artist:"{artist.replace(chr(34), " ")}" {field}:"{value.replace(chr(34), " ")}"'
+
+
+def _search_deezer_track(artist: str, title: str) -> list[tuple[str, str, str]]:
+    """Returns the (artist, track, cover URL of its album) of the tracks found on Deezer"""
+    found = json.loads(_http_get(_DEEZER_TRACK_URL, {"q": _deezer_query(artist, "track", _simplify(title)), "limit": str(_MAX_CANDIDATES)}))
+    tracks = [(t.get("artist", {}).get("name", ""), t.get("title", ""), t.get("album", {}).get("cover_xl") or "") for t in found.get("data", [])]
+    return [t for t in tracks if "/cover//" not in t[2]]
+
+
+def _search_itunes_track(artist: str, title: str) -> list[tuple[str, str, str]]:
+    """Returns the (artist, track, cover URL of its album) of the tracks found on iTunes, those of albums before those of singles"""
+    params = {"term": f"{artist} {_simplify(title)}", "entity": "song", "limit": str(_MAX_CANDIDATES)}
+    found = json.loads(_http_get(_ITUNES_URL, params)).get("results", [])
+    found.sort(key=lambda t: t.get("collectionName", "").endswith((" - Single", " - EP")))
+    return [(t.get("artistName", ""), t.get("trackName", ""), t.get("artworkUrl100", "").replace("100x100", "1200x1200")) for t in found]
 
 
 def _search_itunes(artist: str, album: str) -> list[tuple[str, str, str]]:
@@ -215,21 +239,98 @@ def _store_cover(source: str, search: Callable[[str, str], list[tuple[str, str, 
     return None
 
 
+def _first_cover(kind: str, artist: str, name: str, sources: tuple[tuple[str, Callable[[str, str], bytes | None]], ...]) -> bytes | None:
+    """Returns the cover found by the first of the sources that finds one, as a square JPEG of 600x600, None if there is none"""
+    for source, find in sources:
+        log.logger.info("Searching the cover of the %s '%s' by '%s' on %s", kind, name, artist, source)
+        data = find(artist, name)
+        if data is not None:
+            return make_cover(data)
+    log.logger.warning("No square cover found for the %s '%s' by '%s'", kind, name, artist)
+    return None
+
+
 def download_cover(artist: str, album: str) -> bytes | None:
     """Returns the front cover of an album found on the internet (MusicBrainz, else Deezer, else iTunes), as a square JPEG of 600x600,
     None if no square cover is found"""
-    sources: tuple[tuple[str, Callable[[str, str], bytes | None]], ...] = (
+    sources = (
         ("MusicBrainz", _musicbrainz_cover),
         ("Deezer", functools.partial(_store_cover, "Deezer", _search_deezer)),
         ("iTunes", functools.partial(_store_cover, "iTunes", _search_itunes)),
     )
-    for source, find in sources:
-        log.logger.info("Searching the cover of '%s' by '%s' on %s", album, artist, source)
-        data = find(artist, album)
-        if data is not None:
-            return make_cover(data)
-    log.logger.warning("No square cover found for '%s' by '%s'", album, artist)
+    return _first_cover("album", artist, album, sources)
+
+
+def _musicbrainz_track_cover(artist: str, title: str) -> bytes | None:
+    """Returns the square front cover of the album of a track found on MusicBrainz, None if there is none.
+    Only the albums are used (not the singles, compilations or live albums), the oldest ones first"""
+    musicbrainzngs.set_useragent("audio-video-tools", version.MEDIA_TOOLS_VERSION)
+    try:
+        found = musicbrainzngs.search_recordings(artist=artist, recording=_simplify(title), limit=_MAX_CANDIDATES)
+    except musicbrainzngs.MusicBrainzError as e:
+        log.logger.error("The search of '%s' on MusicBrainz failed: %s", title, e)
+        return None
+    groups: dict[str, str] = {}  # Release group (album) -> date of its first release
+    for recording in found.get("recording-list", []):
+        if not _matches(recording.get("artist-credit-phrase", ""), recording.get("title", ""), artist, title):
+            continue
+        for release in recording.get("release-list", []):
+            group = release.get("release-group", {})
+            if group.get("id") and group.get("primary-type") == "Album" and not group.get("secondary-type-list"):
+                date = release.get("date") or "9999"
+                groups[group["id"]] = min(date, groups.get(group["id"], date))
+    for group_id in sorted(groups, key=lambda g: groups[g])[: _MAX_CANDIDATES // 2]:
+        try:
+            data = musicbrainzngs.get_release_group_image_front(group_id, size="1200")
+        except musicbrainzngs.MusicBrainzError as e:
+            log.logger.info("No cover for the album %s: %s", group_id, e)
+            continue
+        if is_square(data):
+            return data
+        log.logger.info("The cover of the album %s is not a square image", group_id)
     return None
+
+
+def guess_cover(artist: str, title: str) -> bytes | None:
+    """Returns the cover of the album of a track, found on the internet (MusicBrainz, else Deezer, else iTunes) from its artist and title,
+    as a square JPEG of 600x600. None if no square cover is found"""
+    sources = (
+        ("MusicBrainz", _musicbrainz_track_cover),
+        ("Deezer", functools.partial(_store_cover, "Deezer", _search_deezer_track)),
+        ("iTunes", functools.partial(_store_cover, "iTunes", _search_itunes_track)),
+    )
+    return _first_cover("track", artist, title, sources)
+
+
+def guess_track(filename: str) -> tuple[str, str] | None:
+    """Returns the (artist, title) of a track from its file name "<artist> - <title>.<extension>", optionally with a track number before
+    the artist. None if the name doesn't have this form"""
+    name = _BACKUP_RE.sub("", os.path.splitext(os.path.basename(filename))[0]).strip()
+    for candidate in (_TRACK_NUMBER_RE.sub("", name), name):  # A band can be named "311"
+        artist, separator, title = candidate.partition(" - ")
+        if separator and artist.strip() and title.strip():
+            return artist.strip(), title.strip()
+    return None
+
+
+def file_cover(filename: str, size: tuple[int, int], cache: Cache) -> bytes | None:
+    """Returns the cover of the album of an audio file found on the internet, at the given size, None if there is none.
+    The album is the one of its tags if it has the album and artist tags, else the one of the track named "<artist> - <title>" by its file name.
+    The covers found are kept in the cache, which is shared by the files, and are never saved in a file"""
+    album, album_artist, artist = _read_album_tags(filename)
+    if album and (album_artist or artist):
+        key = ("album", album_artist or artist, album)
+    else:
+        track = guess_track(filename)
+        if track is None:
+            log.logger.warning("Can't guess the album of %s: no album tag and the name is not '<artist> - <title>'", filename)
+            return None
+        log.logger.info("No album tag in %s: guessing the album of '%s' by '%s'", filename, track[1], track[0])
+        key = ("track", *track)
+    if key not in cache:
+        cache[key] = (download_cover if key[0] == "album" else guess_cover)(key[1], key[2])
+    cover = cache[key]
+    return cover if cover is None or size == COVER_SIZE else make_cover(cover, size)
 
 
 def _folder_images(folder: str) -> list[str]:
@@ -355,7 +456,8 @@ def embed_cover(filename: str, cover: bytes) -> bool:
 
 def apply_album_art(inputs: list[str], size: tuple[int, int] = COVER_SIZE) -> bool:
     """Embeds a cover in the audio files given as inputs (files and/or directories, searched recursively).
-    The cover is the image given in the inputs if there is one, else the one of the folder of each audio file (see folder_cover()).
+    The cover is the image given in the inputs if there is one, else the one of the folder of each audio file (see folder_cover()),
+    else, for a folder without image and with no clear album, the cover of the album of each file (see file_cover()).
     Returns False if some files got no cover"""
     images = [f for f in inputs if os.path.isfile(f) and fil.is_image_file(f)]
     if len(images) > 1:
@@ -379,12 +481,26 @@ def apply_album_art(inputs: list[str], size: tuple[int, int] = COVER_SIZE) -> bo
             log.logger.error("Can't read the image %s: %s", images[0], e)
             return False
     progress = util.GlobalProgress(sum(len(files) for files in folders.values()))
+    cache: Cache = {}
+    results = [_apply_to_folder(folder, files, given, size=size, cache=cache, progress=progress) for folder, files in folders.items()]
+    return all(results)
+
+
+def _apply_to_folder(
+    folder: str, files: list[str], given: bytes | None, *, size: tuple[int, int], cache: Cache, progress: util.GlobalProgress
+) -> bool:
+    """Embeds a cover in the audio files of a folder: the given one, else the one of the folder, else, if the folder has no image,
+    the one of the album of each file. Returns False if some files got no cover"""
+    cover = given if given is not None else folder_cover(folder, files, size)
+    # Without any image in the folder and an album that is not clear, the album of each file is searched
+    guess = cover is None and not _folder_images(folder)
+    if cover is None and not guess:
+        log.logger.warning("No cover added to the files of %s", folder)
     success = True
-    for folder, files in folders.items():
-        cover = given if given is not None else folder_cover(folder, files, size)
-        if cover is None:
-            log.logger.warning("No cover added to the files of %s", folder)
-        for file in files:
-            success = (cover is not None and embed_cover(file, cover)) and success
-            progress.done()
+    for file in files:
+        file_cover_data = file_cover(file, size, cache) if guess else cover
+        if file_cover_data is None:
+            log.logger.warning("No cover added to %s", file)
+        success = (file_cover_data is not None and embed_cover(file, file_cover_data)) and success
+        progress.done()
     return success

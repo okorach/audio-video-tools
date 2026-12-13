@@ -44,7 +44,9 @@ def main() -> None:
     util.init("album-art")
     parser = argparse.ArgumentParser(
         description="Adds an album art to audio files: the given image, else the JPG file of their folder, "
-        "else the cover of their album found on the internet and saved as '<artist> - <album>.cover.jpg'"
+        "else the cover of their album found on the internet and saved as '<artist> - <album>.cover.jpg'. "
+        "Without any JPG and with no clear album, the album of each file is guessed from its tags or its name "
+        "'<artist> - <title>', and its cover is not saved"
     )
     parser.add_argument(
         util.INPUT_FILES, metavar="N", type=str, nargs="+", help="Audio files and/or directories, optionally with the image to use as cover"

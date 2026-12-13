@@ -290,3 +290,109 @@ def test_invalid_size(value: str) -> None:
     """Invalid --scale values are rejected"""
     with pytest.raises(argparse.ArgumentTypeError):
         album_art.parse_size(value)
+
+
+@pytest.fixture(name="recordings", autouse=True)
+def fixture_recordings() -> Iterator[mock.MagicMock]:
+    """Mocks the search of tracks and the download of the covers of albums on MusicBrainz: nothing is found"""
+    with (
+        mock.patch.object(cover_art.musicbrainzngs, "search_recordings", return_value={"recording-list": []}) as search,
+        mock.patch.object(cover_art.musicbrainzngs, "get_release_group_image_front", return_value=picture(1200, 1200)) as image,
+    ):
+        search.image = image
+        yield search
+
+
+def recording(title: str, *releases: tuple[str, str, str, list[str]], artist: str = "Sade") -> dict:
+    """Returns a recording found by MusicBrainz, with its releases (release group id, type, date, secondary types)"""
+    release_list = [
+        {"title": "x", "date": date, "release-group": {"id": group, "primary-type": kind, "secondary-type-list": secondary}}
+        for group, kind, date, secondary in releases
+    ]
+    return {"title": title, "artist-credit-phrase": artist, "release-list": release_list}
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Sade - Smooth Operator.mp3", ("Sade", "Smooth Operator")),
+        ("01. Sade - Smooth Operator.m4a", ("Sade", "Smooth Operator")),
+        ("D:/Music/12 - Sade - Smooth Operator - Live.mp3", ("Sade", "Smooth Operator - Live")),
+        ("Sade - Smooth Operator.before_volume.mp3", ("Sade", "Smooth Operator")),
+        ("311 - Amber.mp3", ("311", "Amber")),
+        ("50 Cent - Candy Shop.mp3", ("50 Cent", "Candy Shop")),
+        ("Smooth Operator.mp3", None),
+        ("Sade - .mp3", None),
+    ],
+)
+def test_guess_track(name: str, expected: tuple[str, str] | None) -> None:
+    """The artist and the title come from the file name, without the track number"""
+    assert cover_art.guess_track(name) == expected
+
+
+def test_guess_cover_musicbrainz_uses_the_oldest_album_only(recordings: mock.MagicMock) -> None:
+    """Singles, compilations and live albums are ignored, other artists and titles too, and the oldest album with a square cover is used"""
+    recordings.return_value = {
+        "recording-list": [
+            recording("Smooth Operator", ("single", "Single", "1984", []), ("best", "Album", "1994", ["Compilation"])),
+            recording("Smooth Operator (Remastered)", ("late", "Album", "2000", []), ("early", "Album", "1984-10", []), ("none", "Album", "", [])),
+            recording("Smooth Operator", ("other", "Album", "1900", []), artist="Someone"),
+            recording("Cherish the Day", ("wrong", "Album", "1900", [])),
+        ]
+    }
+    recordings.image.side_effect = [cover_art.musicbrainzngs.ResponseError(), picture(1200, 600), picture(900, 900)]
+    cover = cover_art.guess_cover("Sade", "Smooth Operator")
+    assert size_of(cover) == (600, 600)
+    assert [c.args[0] for c in recordings.image.call_args_list] == ["early", "late", "none"]
+
+
+def test_guess_cover_failures_then_deezer_then_itunes(recordings: mock.MagicMock, stores: mock.MagicMock) -> None:
+    """When MusicBrainz fails, the cover of the album of the track on Deezer is used, else the one on iTunes, the albums before the singles"""
+    recordings.side_effect = cover_art.musicbrainzngs.NetworkError()
+    tracks = [{"title": "Smooth Operator", "artist": {"name": "Sade"}, "album": {"cover_xl": "https://x/images/cover//1000.jpg"}}]
+    songs = [
+        {
+            "artistName": "Sade",
+            "trackName": "Smooth Operator",
+            "collectionName": "Smooth Operator - Single",
+            "artworkUrl100": "https://x/single/100x100.jpg",
+        },
+        {"artistName": "Sade", "trackName": "Smooth Operator", "collectionName": "Diamond Life", "artworkUrl100": "https://x/album/100x100.jpg"},
+    ]
+    stores.side_effect = [answer({"data": tracks}), answer({"results": songs}), picture(1000, 1000)]
+    assert size_of(cover_art.guess_cover("Sade", "Smooth Operator")) == (600, 600)
+    assert stores.call_args.args[0] == "https://x/album/1200x1200.jpg"
+
+
+def test_guess_cover_not_found() -> None:
+    """No cover when no source knows the track"""
+    assert cover_art.guess_cover("Sade", "Smooth Operator") is None
+
+
+def test_files_without_album_get_the_cover_of_their_guessed_album(tmp_path: Path, recordings: mock.MagicMock) -> None:
+    """In a folder without image and with no clear album, each file gets the cover of its album, nothing is saved in the folder,
+    a file with an album tag uses it, and the covers found are used for the files of the same album"""
+    recordings.side_effect = lambda artist, recording, **_: {
+        "recording-list": [
+            {"title": recording, "artist-credit-phrase": artist, "release-list": [{"release-group": {"id": "g", "primary-type": "Album"}}]}
+        ]
+    }
+    guessed = [song(tmp_path / "01. Sade - Smooth Operator.mp3"), song(tmp_path / "Sade - Smooth Operator.before_volume.mp3")]
+    tagged = song(tmp_path / "x.flac", album="Promise", artist="Sade")
+    unknown = song(tmp_path / "unknown.mp3")
+    with mock.patch.object(cover_art.musicbrainzngs, "search_releases", return_value={"release-list": []}) as releases:
+        assert not cover_art.apply_album_art([str(tmp_path)], size=(300, 300))
+    assert all(size_of(embedded(f)[0]) == (300, 300) for f in guessed)
+    assert embedded(tagged) == [] and embedded(unknown) == []  # No cover for 'Promise' (nothing found) and for a name without artist
+    assert recordings.call_count == 1  # One search for the two files of the same track
+    releases.assert_called_once()
+    assert sorted(f.name for f in tmp_path.iterdir() if f.suffix == ".jpg") == []
+
+
+def test_files_with_a_jpg_in_their_folder_are_not_guessed(tmp_path: Path, recordings: mock.MagicMock) -> None:
+    """The image of the folder is applied and nothing is guessed when it is there"""
+    (tmp_path / "front.jpg").write_bytes(picture(100, 100))
+    file = song(tmp_path / "Sade - Smooth Operator.mp3")
+    assert cover_art.apply_album_art([file])
+    assert len(embedded(file)) == 1
+    recordings.assert_not_called()
