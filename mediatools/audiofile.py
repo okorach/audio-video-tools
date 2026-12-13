@@ -25,7 +25,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import unicodedata
 from datetime import datetime
 
@@ -34,7 +33,6 @@ from mp3_tagger import MP3File
 
 import filters.filter as filters
 import mediatools.exceptions as ex
-import mediatools.imagefile as image
 import mediatools.media_config as conf
 import mediatools.mediafile as media
 import mediatools.options as opt
@@ -297,20 +295,6 @@ class AudioFile(media.MediaFile):
         log.logger.info("File %s encoded", target_file)
         return target_file
 
-    def encode_album_art(self, album_art_file: str) -> None:
-        """Encodes album art image in an audio file after optionally resizing"""
-        album_art_std_settings = '-metadata:s:v title="Album cover" -metadata:s:v comment="Cover (Front)"'
-        target_file = util.add_postfix(self.filename, "album_art")
-
-        # ffmpeg -i %1 -i %2 -map 0:0 -map 1:0 -c copy -id3v2_version 3 -metadata:s:v title="Album cover"
-        # -metadata:s:v comment="Cover (Front)" %1.mp3
-        util.run_ffmpeg(
-            f'-i "{self.filename}" -i "{album_art_file}"  -map 0:0 -map 1:0 -c copy -id3v2_version 3 {album_art_std_settings} "{target_file}"'
-        )
-        with metacopy.preserve_dates(self.filename):
-            shutil.copy(target_file, self.filename)
-        os.remove(target_file)
-
     def set_tag(self, tag: str, value: object) -> None:
         """Sets a tag of the audio file, keeping the dates of the file"""
         f = music_tag.load_file(self.filename)
@@ -328,28 +312,6 @@ class AudioFile(media.MediaFile):
             return ""
         # dict access returns a MetadataItem
         return f.get(tag, "")
-
-
-def album_art(*file_list: str, scale: str | None = None) -> bool:
-    """Adds an image as the album art of the audio files. Returns False if there is not exactly one image"""
-    log.logger.debug("Album art(%s)", str(file_list))
-    album_cover = fil.file_list(*file_list, file_type=fil.FileType.IMAGE_FILE)
-    if len(album_cover) != 1:
-        log.logger.critical("Zero or too many image files in selection")
-        return False
-
-    if scale is not None:
-        w, h = [int(x) for x in re.split("x", scale)]
-        cover_file = image.ImageFile(album_cover[0]).scale(w, h)
-    else:
-        cover_file = album_cover[0]
-
-    for f in [AudioFile(f) for f in fil.file_list(*file_list, file_type=fil.FileType.AUDIO_FILE)]:
-        f.encode_album_art(cover_file)
-
-    if scale is not None:
-        os.remove(cover_file)
-    return True
 
 
 def get_hash_list(filelist: list[str], algo: str = "audio") -> dict:
