@@ -218,7 +218,7 @@ def test_download_stores_the_cover_and_applies_it(tmp_path: Path, musicbrainz: m
     cover = (tmp_path / "Sade - Love Deluxe.cover.jpg").read_bytes()
     assert size_of(cover) == (600, 600)
     assert all(embedded(f) == [cover] for f in files)
-    assert cover_art.apply_album_art(files)
+    assert cover_art.apply_album_art(files, force=True)
     musicbrainz.assert_called_once()
 
 
@@ -396,3 +396,47 @@ def test_files_with_a_jpg_in_their_folder_are_not_guessed(tmp_path: Path, record
     assert cover_art.apply_album_art([file])
     assert len(embedded(file)) == 1
     recordings.assert_not_called()
+
+
+@pytest.mark.parametrize("extension", ["mp3", "flac", "m4a", "ogg", "opus"])
+def test_has_cover(tmp_path: Path, extension: str) -> None:
+    """A file has a cover once one is embedded, not before"""
+    file = song(tmp_path / f"a.{extension}")
+    assert not cover_art.has_cover(file)
+    assert cover_art.embed_cover(file, picture())
+    assert cover_art.has_cover(file)
+
+
+def test_has_cover_unreadable(tmp_path: Path) -> None:
+    """Unreadable files and unsupported formats have no cover"""
+    for name in ("a.mp3", "a.m4a", "a.ac3"):
+        (tmp_path / name).write_text("not audio")
+        assert not cover_art.has_cover(str(tmp_path / name))
+
+
+def test_files_with_a_cover_are_skipped_unless_forced(tmp_path: Path, musicbrainz: mock.MagicMock) -> None:
+    """The files that have a cover are left as they are and trigger no search, --force replaces their cover"""
+    done, todo = song(tmp_path / "done.mp3", album="Love Deluxe", artist="Sade"), song(tmp_path / "todo.mp3", album="Love Deluxe", artist="Sade")
+    assert cover_art.embed_cover(done, picture(50, 50))
+    (tmp_path / "folder.jpg").write_bytes(picture(100, 100))
+    assert cover_art.apply_album_art([str(tmp_path)])
+    assert size_of(embedded(done)[0]) == (50, 50)
+    assert size_of(embedded(todo)[0]) == (600, 600)
+    assert cover_art.apply_album_art([str(tmp_path)])  # Nothing left to do
+    assert cover_art.apply_album_art([str(tmp_path)], force=True)
+    assert size_of(embedded(done)[0]) == (600, 600)
+    musicbrainz.assert_not_called()
+
+
+def test_force_option(tmp_path: Path) -> None:
+    """audiotool album-art --force <files> replaces the cover of the files that have one"""
+    file = song(tmp_path / "a.mp3")
+    image = tmp_path / "art.png"
+    image.write_bytes(picture(100, 100, "PNG"))
+    assert cover_art.embed_cover(file, picture(50, 50))
+    with mock.patch("sys.argv", ["album-art", str(image), file]):
+        album_art.main()
+    assert size_of(embedded(file)[0]) == (50, 50)
+    with mock.patch("sys.argv", ["album-art", "--force", str(image), file]):
+        album_art.main()
+    assert size_of(embedded(file)[0]) == (600, 600)

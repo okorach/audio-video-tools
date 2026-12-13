@@ -23,7 +23,15 @@ Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 Embeds an album cover in audio files (mp3, m4a, flac, ogg, opus).
 
 ```bash
-audiotool album-art [--scale WxH] [-v CRITICAL|ERROR|WARNING|INFO|DEBUG] <files and/or directories>
+audiotool album-art [--scale WxH] [--force] [-v CRITICAL|ERROR|WARNING|INFO|DEBUG] <files and/or directories>
+```
+
+## Files that already have a cover
+
+They are skipped (nothing is searched or downloaded for them), unless `--force` is used: their cover is then replaced.
+
+```bash
+audiotool album-art --force D:\Music\Album
 ```
 
 ## Which cover is used
@@ -60,5 +68,5 @@ sources that are searched.
 
 - The embedded image is a JPEG of 600x600, or of the `--scale` size. An image of other proportions is cropped around its center.
   The image file is not modified.
-- The former pictures of the audio files are replaced. There is no backup. The dates of the files are kept.
+- With `--force`, the former pictures of the audio files are replaced. There is no backup. The dates of the files are kept.
 - The command exits with code 1 if some files got no cover.

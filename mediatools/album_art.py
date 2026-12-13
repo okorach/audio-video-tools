@@ -46,7 +46,7 @@ def main() -> None:
         description="Adds an album art to audio files: the given image, else the JPG file of their folder, "
         "else the cover of their album found on the internet and saved as '<artist> - <album>.cover.jpg'. "
         "Without any JPG and with no clear album, the album of each file is guessed from its tags or its name "
-        "'<artist> - <title>', and its cover is not saved"
+        "'<artist> - <title>', and its cover is not saved. The files that already have a cover are skipped, unless --force is used"
     )
     parser.add_argument(
         util.INPUT_FILES, metavar="N", type=str, nargs="+", help="Audio files and/or directories, optionally with the image to use as cover"
@@ -54,11 +54,12 @@ def main() -> None:
     parser.add_argument(
         "--scale", type=parse_size, help=f"Size of the embedded image, {DEFAULT_RESCALING} by default. It is cropped if its proportions differ"
     )
+    parser.add_argument("--force", action="store_true", help="Replace the cover of the files that already have one (they are skipped by default)")
     util.add_verbosity_arg(parser)
     util.add_hw_accel_arg(parser)
     kwargs = util.parse_media_args(parser, expand_inputs=False)
 
-    if not cover_art.apply_album_art(kwargs[util.INPUT_FILES], size=kwargs.get("scale", cover_art.COVER_SIZE)):
+    if not cover_art.apply_album_art(kwargs[util.INPUT_FILES], size=kwargs.get("scale", cover_art.COVER_SIZE), force=kwargs.get("force", False)):
         sys.exit(1)
 
 

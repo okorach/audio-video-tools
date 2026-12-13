@@ -454,10 +454,28 @@ def embed_cover(filename: str, cover: bytes) -> bool:
     return True
 
 
-def apply_album_art(inputs: list[str], size: tuple[int, int] = COVER_SIZE) -> bool:
+def has_cover(filename: str) -> bool:
+    """Returns True if an audio file has an embedded picture. False if it has none, can't be read or its format can't hold one"""
+    extension = fil.extension(filename).lower()
+    try:
+        if extension == "mp3":
+            return bool(ID3(filename).getall("APIC"))
+        if extension == "flac":
+            return bool(FLAC(filename).pictures)
+        if extension in ("ogg", "opus"):
+            return bool(mutagen.File(filename).get("metadata_block_picture"))
+        if extension in ("m4a", "aac"):
+            return bool(MP4(filename).tags.get("covr"))
+    except (mutagen.MutagenError, OSError, AttributeError, TypeError):  # No tags: ID3NoHeaderError is a MutagenError
+        return False
+    return False
+
+
+def apply_album_art(inputs: list[str], size: tuple[int, int] = COVER_SIZE, *, force: bool = False) -> bool:
     """Embeds a cover in the audio files given as inputs (files and/or directories, searched recursively).
     The cover is the image given in the inputs if there is one, else the one of the folder of each audio file (see folder_cover()),
     else, for a folder without image and with no clear album, the cover of the album of each file (see file_cover()).
+    The files that already have a cover are left as they are, unless force is True, which replaces their cover.
     Returns False if some files got no cover"""
     images = [f for f in inputs if os.path.isfile(f) and fil.is_image_file(f)]
     if len(images) > 1:
@@ -472,6 +490,11 @@ def apply_album_art(inputs: list[str], size: tuple[int, int] = COVER_SIZE) -> bo
     if not folders:
         log.logger.error("No audio file found in %s", ", ".join(inputs))
         return False
+    if not force:
+        folders = _without_covers(folders)
+        if not folders:
+            log.logger.info("All the audio files already have a cover, use --force to replace it")
+            return True
     given = None
     if images:
         try:
@@ -484,6 +507,18 @@ def apply_album_art(inputs: list[str], size: tuple[int, int] = COVER_SIZE) -> bo
     cache: Cache = {}
     results = [_apply_to_folder(folder, files, given, size=size, cache=cache, progress=progress) for folder, files in folders.items()]
     return all(results)
+
+
+def _without_covers(folders: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Returns the files of the folders that have no cover, the folders left without files are removed"""
+    result: dict[str, list[str]] = {}
+    for folder, files in folders.items():
+        for file in files:
+            if has_cover(file):
+                log.logger.info("Skipping %s: it already has a cover", file)
+            else:
+                result.setdefault(folder, []).append(file)
+    return result
 
 
 def _apply_to_folder(
