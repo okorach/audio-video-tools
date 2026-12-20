@@ -23,12 +23,20 @@ Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 Embeds an album cover in audio files (mp3, m4a, flac, ogg, opus).
 
 ```bash
-audiotool album-art [--scale WxH] [--force] [-v CRITICAL|ERROR|WARNING|INFO|DEBUG] <files and/or directories>
+audiotool album-art [--scale WxH] [--force] [--threads N] [-v CRITICAL|ERROR|WARNING|INFO|DEBUG] <files and/or directories>
 ```
+
+## Parallel processing
+
+`--threads N` sets the number of files processed in parallel (8 by default, `--threads 1` processes them one by one). The cover of a folder or
+of an album is searched once, whatever the number of threads: the files that need it wait for it while the others go on. The searches
+on MusicBrainz are spaced by one second, so the speed up is mostly on the embedding and on the files of different albums.
 
 ## Files that already have a cover
 
 They are skipped (nothing is searched or downloaded for them), unless `--force` is used: their cover is then replaced.
+
+Without `--force`, the global progress and the ETA are logged every 10 seconds, the files that are skipped being counted like the others (with `--force`, they are logged each time a file is done). The skipped files are only listed in the `DEBUG` logs (`-v DEBUG`).
 
 ```bash
 audiotool album-art --force D:\Music\Album

@@ -21,10 +21,12 @@
 """Tests of the album covers and of the album-art tool. The internet is never accessed: MusicBrainz, Deezer and iTunes are mocked"""
 
 import argparse
+import concurrent.futures
 import io
 import json
 import os
 import subprocess
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
@@ -428,6 +430,42 @@ def test_files_with_a_cover_are_skipped_unless_forced(tmp_path: Path, musicbrain
     musicbrainz.assert_not_called()
 
 
+def test_skipped_files_are_in_the_progress_logged_at_an_interval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without --force the files that already have a cover are counted in the progress, logged at the interval, not at each file"""
+    files = [song(tmp_path / f"{i}.mp3", album="Love Deluxe", artist="Sade") for i in range(3)]
+    assert all(cover_art.embed_cover(f, picture(50, 50)) for f in files)
+    has_cover = cover_art.has_cover
+
+    def slow_has_cover(file: str) -> bool:
+        """Takes time to check the file"""
+        time.sleep(0.15)
+        return has_cover(file)
+
+    monkeypatch.setattr(cover_art, "has_cover", slow_has_cover)
+    monkeypatch.setattr(cover_art, "PROGRESS_INTERVAL", 0.05)
+    with mock.patch.object(cover_art.log.logger, "info") as info:
+        assert cover_art.apply_album_art([str(tmp_path)], threads=1)
+    messages = [c.args[0] % c.args[1:] for c in info.call_args_list]
+    progress = [m for m in messages if m.startswith("GLOBAL progress")]
+    assert len(progress) > 1
+    assert progress[-1].startswith("GLOBAL progress 3/3 - 100%")
+    assert "All the audio files already have a cover, use --force to replace it" in messages
+    assert [size_of(embedded(f)[0]) for f in files] == [(50, 50)] * 3
+
+
+def test_force_logs_the_progress_at_each_file(tmp_path: Path) -> None:
+    """With --force the progress is logged each time a file is done"""
+    files = [song(tmp_path / f"{i}.mp3") for i in range(2)]
+    image = tmp_path / "art.png"
+    image.write_bytes(picture(100, 100, "PNG"))
+    with mock.patch.object(cover_art.log.logger, "info") as info:
+        assert cover_art.apply_album_art([str(image), *files], force=True)
+    progress = [c.args[0] % c.args[1:] for c in info.call_args_list if c.args[0].startswith("GLOBAL progress")]
+    assert len(progress) == 2
+    assert progress[0].startswith("GLOBAL progress 1/2 - 50%")
+    assert progress[1].startswith("GLOBAL progress 2/2 - 100%")
+
+
 def test_force_option(tmp_path: Path) -> None:
     """audiotool album-art --force <files> replaces the cover of the files that have one"""
     file = song(tmp_path / "a.mp3")
@@ -440,3 +478,54 @@ def test_force_option(tmp_path: Path) -> None:
     with mock.patch("sys.argv", ["album-art", "--force", str(image), file]):
         album_art.main()
     assert size_of(embedded(file)[0]) == (600, 600)
+
+
+def test_memo_computes_once_per_key_in_parallel() -> None:
+    """Threads asking for the same key get the same value, computed once, None included. The other keys are not blocked"""
+    memo = cover_art.Memo()
+    calls: list[str] = []
+
+    def compute(key: str) -> None:
+        """Returns None after a delay, noting the call"""
+        calls.append(key)
+        time.sleep(0.05)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        values = list(executor.map(lambda i: memo.get(f"k{i % 2}", lambda: compute(f"k{i % 2}")), range(16)))
+    assert values == [None] * 16
+    assert sorted(calls) == ["k0", "k1"]
+
+
+@pytest.mark.parametrize("threads", [1, 8])
+def test_many_files_in_parallel(tmp_path: Path, musicbrainz: mock.MagicMock, threads: int) -> None:
+    """Several albums and several files are processed in parallel: every file gets the cover of its album, found once"""
+    albums = {"Love Deluxe": "Sade"}
+    files = [song(tmp_path / f"{i}.mp3", album="Love Deluxe", artist=albums["Love Deluxe"]) for i in range(10)]
+    other = tmp_path / "other"
+    other.mkdir()
+    files += [song(other / f"{i}.m4a", album="Love Deluxe", artist="Sade") for i in range(6)]
+    assert cover_art.apply_album_art([str(tmp_path)], threads=threads)
+    assert all(len(embedded(f)) == 1 for f in files)
+    assert musicbrainz.call_count == 2  # Once per folder
+    assert not cover_art.apply_album_art([str(tmp_path / "other" / "missing.mp3")], threads=threads)
+
+
+@pytest.mark.parametrize(("value", "valid"), [("1", True), ("8", True), ("0", False), ("-2", False), ("x", False), ("2.5", False)])
+def test_parse_threads(value: str, valid: bool) -> None:
+    """The number of threads is a positive integer"""
+    if valid:
+        assert album_art.parse_threads(value) == int(value)
+    else:
+        with pytest.raises(argparse.ArgumentTypeError):
+            album_art.parse_threads(value)
+
+
+def test_threads_option(tmp_path: Path) -> None:
+    """--threads is 8 by default and is given to the processing"""
+    file = song(tmp_path / "a.mp3")
+    image = tmp_path / "art.png"
+    image.write_bytes(picture(100, 100, "PNG"))
+    for argv, expected in ((["album-art", str(image), file], 8), (["album-art", "--threads", "3", str(image), file], 3)):
+        with mock.patch("sys.argv", argv), mock.patch.object(cover_art, "apply_album_art", return_value=True) as apply:
+            album_art.main()
+        assert apply.call_args.kwargs["threads"] == expected

@@ -22,17 +22,19 @@
 else Deezer, else iTunes), and embedding it in the audio files"""
 
 import base64
+import concurrent.futures
 import functools
 import http.client
 import io
 import json
 import os
 import re
+import threading
 import unicodedata
 import urllib.parse
 import urllib.request
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 
 import musicbrainzngs
 import mutagen
@@ -45,7 +47,8 @@ import mediatools.utilities as util
 import utilities.file as fil
 from mediatools import log, metacopy, version
 
-Cache = dict[tuple[str, str, str], bytes | None]
+DEFAULT_THREADS: int = 8  # Number of files processed in parallel by default
+PROGRESS_INTERVAL: float = 10  # Seconds between 2 logs of the global progress and ETA
 
 COVER_SIZE: tuple[int, int] = (600, 600)  # Size of the covers downloaded and, by default, of the embedded ones
 COVER_SUFFIX: str = ".cover"  # A downloaded cover is stored as "<artist> - <album>.cover.jpg"
@@ -313,10 +316,29 @@ def guess_track(filename: str) -> tuple[str, str] | None:
     return None
 
 
-def file_cover(filename: str, size: tuple[int, int], cache: Cache) -> bytes | None:
+class Memo:  # pylint: disable=too-few-public-methods
+    """Computes values once per key, from several threads: the other threads asking for a key being computed wait for its value,
+    while the computation of the other keys goes on. A value can be None"""
+
+    def __init__(self) -> None:
+        """Creates an empty memo"""
+        self._lock = threading.Lock()
+        self._entries: dict[Hashable, tuple[threading.Lock, list]] = {}
+
+    def get(self, key: Hashable, compute: Callable[[], object]) -> object:
+        """Returns the value of a key, computing it if it is the first time it is asked"""
+        with self._lock:
+            lock, value = self._entries.setdefault(key, (threading.Lock(), []))
+        with lock:
+            if not value:
+                value.append(compute())
+            return value[0]
+
+
+def file_cover(filename: str, size: tuple[int, int], cache: Memo) -> bytes | None:
     """Returns the cover of the album of an audio file found on the internet, at the given size, None if there is none.
     The album is the one of its tags if it has the album and artist tags, else the one of the track named "<artist> - <title>" by its file name.
-    The covers found are kept in the cache, which is shared by the files, and are never saved in a file"""
+    The covers found are kept in the cache, which is shared by the files (and their threads), and are never saved in a file"""
     album, album_artist, artist = _read_album_tags(filename)
     if album and (album_artist or artist):
         key = ("album", album_artist or artist, album)
@@ -327,9 +349,7 @@ def file_cover(filename: str, size: tuple[int, int], cache: Cache) -> bytes | No
             return None
         log.logger.info("No album tag in %s: guessing the album of '%s' by '%s'", filename, track[1], track[0])
         key = ("track", *track)
-    if key not in cache:
-        cache[key] = (download_cover if key[0] == "album" else guess_cover)(key[1], key[2])
-    cover = cache[key]
+    cover = cache.get(key, lambda: (download_cover if key[0] == "album" else guess_cover)(key[1], key[2]))
     return cover if cover is None or size == COVER_SIZE else make_cover(cover, size)
 
 
@@ -471,11 +491,12 @@ def has_cover(filename: str) -> bool:
     return False
 
 
-def apply_album_art(inputs: list[str], size: tuple[int, int] = COVER_SIZE, *, force: bool = False) -> bool:
+def apply_album_art(inputs: list[str], size: tuple[int, int] = COVER_SIZE, *, force: bool = False, threads: int = DEFAULT_THREADS) -> bool:
     """Embeds a cover in the audio files given as inputs (files and/or directories, searched recursively).
     The cover is the image given in the inputs if there is one, else the one of the folder of each audio file (see folder_cover()),
     else, for a folder without image and with no clear album, the cover of the album of each file (see file_cover()).
     The files that already have a cover are left as they are, unless force is True, which replaces their cover.
+    The files are processed by the given number of threads in parallel.
     Returns False if some files got no cover"""
     images = [f for f in inputs if os.path.isfile(f) and fil.is_image_file(f)]
     if len(images) > 1:
@@ -490,11 +511,6 @@ def apply_album_art(inputs: list[str], size: tuple[int, int] = COVER_SIZE, *, fo
     if not folders:
         log.logger.error("No audio file found in %s", ", ".join(inputs))
         return False
-    if not force:
-        folders = _without_covers(folders)
-        if not folders:
-            log.logger.info("All the audio files already have a cover, use --force to replace it")
-            return True
     given = None
     if images:
         try:
@@ -503,39 +519,64 @@ def apply_album_art(inputs: list[str], size: tuple[int, int] = COVER_SIZE, *, fo
         except OSError as e:
             log.logger.error("Can't read the image %s: %s", images[0], e)
             return False
-    progress = util.GlobalProgress(sum(len(files) for files in folders.values()))
-    cache: Cache = {}
-    results = [_apply_to_folder(folder, files, given, size=size, cache=cache, progress=progress) for folder, files in folders.items()]
+    total = sum(len(files) for files in folders.values())
+    # Without --force, the files that have a cover are skipped: they are counted in the progress, which is logged at a regular interval
+    progress = util.GlobalProgress(total, interval=None if force else PROGRESS_INTERVAL)
+    jobs = _Jobs(given=given, size=size, progress=progress, covers=Memo(), progress_lock=threading.Lock(), force=force)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=threads, thread_name_prefix="AlbumArt") as executor:
+            results = list(
+                executor.map(lambda item: jobs.process(*item), [(folder, files, file) for folder, files in folders.items() for file in files])
+            )
+    finally:
+        progress.stop()
+    if not force and jobs.skipped == total:
+        log.logger.info("All the audio files already have a cover, use --force to replace it")
     return all(results)
 
 
-def _without_covers(folders: dict[str, list[str]]) -> dict[str, list[str]]:
-    """Returns the files of the folders that have no cover, the folders left without files are removed"""
-    result: dict[str, list[str]] = {}
-    for folder, files in folders.items():
-        for file in files:
-            if has_cover(file):
-                log.logger.info("Skipping %s: it already has a cover", file)
-            else:
-                result.setdefault(folder, []).append(file)
-    return result
+class _Jobs:
+    """The processing of the audio files, which can run in several threads: the cover of a folder is looked for once, by the first
+    thread that needs it, while the files of the other folders go on"""
 
+    def __init__(
+        self, *, given: bytes | None, size: tuple[int, int], progress: util.GlobalProgress, covers: Memo, progress_lock: threading.Lock, force: bool
+    ) -> None:
+        """Creates the jobs of a command: the given cover (if any), the size of the covers, the progress, the covers found so far and
+        whether the covers of the files that have one are replaced"""
+        self.given, self.size, self.progress, self.covers, self.progress_lock, self.force = given, size, progress, covers, progress_lock, force
+        self.skipped = 0  # Number of files that already have a cover and are left as they are
 
-def _apply_to_folder(
-    folder: str, files: list[str], given: bytes | None, *, size: tuple[int, int], cache: Cache, progress: util.GlobalProgress
-) -> bool:
-    """Embeds a cover in the audio files of a folder: the given one, else the one of the folder, else, if the folder has no image,
-    the one of the album of each file. Returns False if some files got no cover"""
-    cover = given if given is not None else folder_cover(folder, files, size)
-    # Without any image in the folder and an album that is not clear, the album of each file is searched
-    guess = cover is None and not _folder_images(folder)
-    if cover is None and not guess:
-        log.logger.warning("No cover added to the files of %s", folder)
-    success = True
-    for file in files:
-        file_cover_data = file_cover(file, size, cache) if guess else cover
-        if file_cover_data is None:
-            log.logger.warning("No cover added to %s", file)
-        success = (file_cover_data is not None and embed_cover(file, file_cover_data)) and success
-        progress.done()
-    return success
+    def folder_plan(self, folder: str, files: list[str]) -> tuple[bytes | None, bool]:
+        """Returns the cover of the files of a folder (the given one, else the one of the folder), None if there is none, and
+        True if the album of each file must be searched: the folder has no image and the album is not clear"""
+
+        def compute() -> tuple[bytes | None, bool]:
+            """Returns the cover of the folder and whether the album of the files must be guessed"""
+            cover = self.given if self.given is not None else folder_cover(folder, files, self.size)
+            guess = cover is None and not _folder_images(folder)
+            if cover is None and not guess:
+                log.logger.warning("No cover added to the files of %s", folder)
+            return cover, guess
+
+        return self.covers.get(("folder", folder), compute)  # type: ignore[return-value]
+
+    def process(self, folder: str, files: list[str], file: str) -> bool:
+        """Embeds a cover in an audio file of a folder: the given one, else the one of the folder, else, if the folder has no image,
+        the one of the album of the file. A file that already has a cover is left as it is, unless the covers are replaced.
+        Returns False if it got no cover"""
+        if not self.force and has_cover(file):
+            log.logger.debug("Skipping %s: it already has a cover", file)
+            with self.progress_lock:
+                self.skipped += 1
+                self.progress.done()
+            return True
+        cover, guess = self.folder_plan(folder, files)
+        if guess:
+            cover = file_cover(file, self.size, self.covers)
+            if cover is None:
+                log.logger.warning("No cover added to %s", file)
+        success = cover is not None and embed_cover(file, cover)
+        with self.progress_lock:
+            self.progress.done()
+        return success

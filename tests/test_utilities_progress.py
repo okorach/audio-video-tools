@@ -22,6 +22,8 @@
 
 from unittest.mock import MagicMock, patch
 
+import time
+
 import pytest
 
 import mediatools.utilities as util
@@ -41,6 +43,36 @@ def test_global_progress_eta() -> None:
         progress.done()
     # 7 files in 70 s: the 4 remaining files take 40 s
     assert progress_messages(info) == ["GLOBAL progress 7/11 - 63%, ETA 00:00:40.000"]
+
+
+def test_global_progress_logged_at_an_interval() -> None:
+    """With an interval, the progress is logged periodically (the ETA is unknown before the first step is done), not at each step,
+    and the last step is always logged"""
+    with patch.object(log.logger, "info") as info:
+        progress = util.GlobalProgress(3, interval=0.02)
+        time.sleep(0.15)
+        progress.done()
+        progress.done()
+        time.sleep(0.15)
+        done_before_last = len(progress_messages(info))
+        progress.done()
+        progress.stop()
+        time.sleep(0.1)
+        assert len(progress_messages(info)) == done_before_last + 1  # Only the last step: the periodic logs stopped
+    messages = progress_messages(info)
+    assert messages[0] == "GLOBAL progress 0/3 - 0%, ETA unknown"
+    assert any(m.startswith("GLOBAL progress 2/3 - 66%, ETA 00:00:0") for m in messages)
+    assert messages[-1].startswith("GLOBAL progress 3/3 - 100%, ETA 00:00:00")
+    assert not any(m.startswith("GLOBAL progress 1/3") for m in messages)  # The steps themselves are not logged
+
+
+def test_global_progress_interval_single_file_is_silent() -> None:
+    """A single file is not logged, even with an interval"""
+    with patch.object(log.logger, "info") as info:
+        progress = util.GlobalProgress(1, interval=0.01)
+        time.sleep(0.05)
+        progress.done()
+    assert not progress_messages(info)
 
 
 def test_global_progress_single_file_is_silent() -> None:

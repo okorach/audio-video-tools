@@ -39,6 +39,14 @@ def parse_size(value: str) -> tuple[int, int]:
     return int(match[1]), int(match[2])
 
 
+def parse_threads(value: str) -> int:
+    """Converts a number of threads to an integer. Raises an ArgumentTypeError if it is not a positive integer"""
+    if not value.strip().isdigit() or int(value) < 1:
+        msg = f"invalid number of threads '{value}', expected a positive integer"
+        raise argparse.ArgumentTypeError(msg)
+    return int(value)
+
+
 def main() -> None:
     """Adds an album art to audio files. Exits with code 1 if some files got none"""
     util.init("album-art")
@@ -55,11 +63,19 @@ def main() -> None:
         "--scale", type=parse_size, help=f"Size of the embedded image, {DEFAULT_RESCALING} by default. It is cropped if its proportions differ"
     )
     parser.add_argument("--force", action="store_true", help="Replace the cover of the files that already have one (they are skipped by default)")
+    parser.add_argument(
+        "--threads",
+        type=parse_threads,
+        default=cover_art.DEFAULT_THREADS,
+        help=f"Number of files processed in parallel (default: {cover_art.DEFAULT_THREADS})",
+    )
     util.add_verbosity_arg(parser)
     util.add_hw_accel_arg(parser)
     kwargs = util.parse_media_args(parser, expand_inputs=False)
 
-    if not cover_art.apply_album_art(kwargs[util.INPUT_FILES], size=kwargs.get("scale", cover_art.COVER_SIZE), force=kwargs.get("force", False)):
+    if not cover_art.apply_album_art(
+        kwargs[util.INPUT_FILES], size=kwargs.get("scale", cover_art.COVER_SIZE), force=kwargs.get("force", False), threads=kwargs["threads"]
+    ):
         sys.exit(1)
 
 
