@@ -205,7 +205,7 @@ def test_download_cover_from_itunes(musicbrainz: mock.MagicMock, stores: mock.Ma
 
 def test_http_get() -> None:
     """Only HTTPS resources are read, with the parameters in the URL"""
-    with mock.patch.object(cover_art.urllib.request, "urlopen") as urlopen:
+    with mock.patch.object(cover_art.tls, "open_url") as urlopen:
         urlopen.return_value.__enter__.return_value.read.return_value = b"data"
         assert HTTP_GET("https://x/search", {"q": "a b"}) == b"data"
     assert urlopen.call_args.args[0].full_url == "https://x/search?q=a+b"

@@ -45,7 +45,7 @@ from PIL import Image, ImageOps
 
 import mediatools.utilities as util
 import utilities.file as fil
-from mediatools import log, metacopy, version
+from mediatools import log, metacopy, tls, version
 
 DEFAULT_THREADS: int = 8  # Number of files processed in parallel by default
 PROGRESS_INTERVAL: float = 10  # Seconds between 2 logs of the global progress and ETA
@@ -150,7 +150,7 @@ def _musicbrainz_cover(artist: str, album: str) -> bytes | None:
     # Only the name of the application is sent to identify the client
     musicbrainzngs.set_useragent("audio-video-tools", version.MEDIA_TOOLS_VERSION)
     try:
-        found = musicbrainzngs.search_releases(artist=artist, release=_simplify(album), limit=_MAX_CANDIDATES)
+        found = tls.with_fallback(lambda: musicbrainzngs.search_releases(artist=artist, release=_simplify(album), limit=_MAX_CANDIDATES))
     except musicbrainzngs.MusicBrainzError as e:
         log.logger.error("The search of '%s' on MusicBrainz failed: %s", album, e)
         return None
@@ -158,7 +158,7 @@ def _musicbrainz_cover(artist: str, album: str) -> bytes | None:
         if not _matches(release.get("artist-credit-phrase", ""), release.get("title", ""), artist, album):
             continue
         try:
-            data = musicbrainzngs.get_image_front(release["id"], size="1200")
+            data = tls.with_fallback(functools.partial(musicbrainzngs.get_image_front, release["id"], size="1200"))
         except musicbrainzngs.MusicBrainzError as e:
             log.logger.info("No cover for the release %s: %s", release["id"], e)
             continue
@@ -178,7 +178,7 @@ def _http_get(url: str, params: dict[str, str] | None = None) -> bytes:
         url = f"{url}?{urllib.parse.urlencode(params)}"
     # Only the name of the application is sent to identify the client
     request = urllib.request.Request(url, headers={"User-Agent": f"audio-video-tools/{version.MEDIA_TOOLS_VERSION}"})  # noqa: S310
-    with urllib.request.urlopen(request, timeout=_TIMEOUT) as response:  # noqa: S310
+    with tls.with_fallback(lambda: tls.open_url(request, _TIMEOUT)) as response:
         return response.read()
 
 
@@ -269,7 +269,7 @@ def _musicbrainz_track_cover(artist: str, title: str) -> bytes | None:
     Only the albums are used (not the singles, compilations or live albums), the oldest ones first"""
     musicbrainzngs.set_useragent("audio-video-tools", version.MEDIA_TOOLS_VERSION)
     try:
-        found = musicbrainzngs.search_recordings(artist=artist, recording=_simplify(title), limit=_MAX_CANDIDATES)
+        found = tls.with_fallback(lambda: musicbrainzngs.search_recordings(artist=artist, recording=_simplify(title), limit=_MAX_CANDIDATES))
     except musicbrainzngs.MusicBrainzError as e:
         log.logger.error("The search of '%s' on MusicBrainz failed: %s", title, e)
         return None
@@ -284,7 +284,7 @@ def _musicbrainz_track_cover(artist: str, title: str) -> bytes | None:
                 groups[group["id"]] = min(date, groups.get(group["id"], date))
     for group_id in sorted(groups, key=lambda g: groups[g])[: _MAX_CANDIDATES // 2]:
         try:
-            data = musicbrainzngs.get_release_group_image_front(group_id, size="1200")
+            data = tls.with_fallback(functools.partial(musicbrainzngs.get_release_group_image_front, group_id, size="1200"))
         except musicbrainzngs.MusicBrainzError as e:
             log.logger.info("No cover for the album %s: %s", group_id, e)
             continue
