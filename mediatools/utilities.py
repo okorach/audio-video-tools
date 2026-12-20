@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -487,13 +488,34 @@ class GlobalProgress:
 
     current: "GlobalProgress | None" = None  # The progress being tracked, used by the ffmpeg commands to display it
 
-    def __init__(self, total: float) -> None:
-        """Creates the progress of a tool processing steps whose weights sum up to total (1 for each file by default)"""
+    def __init__(self, total: float, interval: float | None = None) -> None:
+        """Creates the progress of a tool processing steps whose weights sum up to total (1 for each file by default).
+        With an interval (in seconds), the progress is logged at this interval by a background thread, and not each time a step is
+        done: for the tools that process many files, some of them very quickly. The last step is always logged"""
         self.total = total
         self.count: float = 0
         self.next_weight: float = 1
         self.start = time.time()
         GlobalProgress.current = self if total > 1 else None
+        self._interval = interval if total > 1 else None
+        self._stopped = threading.Event()
+        if self._interval is not None:
+            threading.Thread(target=self._log_periodically, name="GlobalProgress", daemon=True).start()
+
+    def _log_periodically(self) -> None:
+        """Logs the progress at each interval, until the progress is stopped"""
+        while not self._stopped.wait(self._interval):
+            self._log()
+
+    def stop(self) -> None:
+        """Stops the periodic logs of the progress (they stop by themselves when all the steps are done)"""
+        self._stopped.set()
+
+    def _log(self) -> None:
+        """Logs the global progress and the ETA, which is unknown until a step is done"""
+        count = self.count  # May be changed by another thread
+        fraction, eta = self.eta()
+        log.logger.info("GLOBAL progress %g/%g - %d%%, ETA %s", count, self.total, fraction * 100, eta if count > 0 else "unknown")
 
     def eta(self, file_fraction: float = 0.0) -> tuple[float, str]:
         """Returns the global progress (0 to 1) and ETA when the file being processed is file_fraction (0 to 1) done"""
@@ -512,10 +534,13 @@ class GlobalProgress:
         self.next_weight = 1
         if self.total <= 1:
             return
-        fraction, eta = self.eta()
-        log.logger.info("GLOBAL progress %g/%g - %d%%, ETA %s", self.count, self.total, fraction * 100, eta)
-        if self.count >= self.total and GlobalProgress.current is self:
-            GlobalProgress.current = None
+        finished = self.count >= self.total
+        if self._interval is None or finished:
+            self._log()
+        if finished:
+            self.stop()
+            if GlobalProgress.current is self:
+                GlobalProgress.current = None
 
 
 def process_input_files(kwargs: dict, process: Callable[[str, dict], None]) -> None:
