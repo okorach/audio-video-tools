@@ -24,6 +24,7 @@ import mediatools.utilities as util
 import mediatools.options as opt
 import mediatools.videofile as video
 import utilities.file as fil
+from mediatools import backups
 
 
 def main() -> None:
@@ -33,11 +34,17 @@ def main() -> None:
         "-k", "--keep_audio", required=False, dest=opt.Option.MUTE, action="store_false", default=True, help="Keep audio track after reverse"
     )
     video.add_format_arg(parser)
-    kwargs = util.parse_media_args(parser, input_type=fil.FileType.VIDEO_FILE)
+    backups.add_restore_arg(parser)
+    kwargs = util.parse_media_args(parser, expand_inputs=False)
+    if kwargs.pop("restore", False):
+        backups.restore(kwargs[util.INPUT_FILES], backups.REVERSE)
+        return
+    kwargs[util.INPUT_FILES] = backups.expand_inputs(kwargs[util.INPUT_FILES], fil.FileType.VIDEO_FILE)
 
     def process(input_file: str, options: dict) -> None:
         """Reverses one video"""
-        util.generated_file(video.reverse(input_file, options.pop(util.OUTPUT_FILE, None), **options))
+        keep_name = options.pop("keepName", False)
+        util.generated_file(video.reverse(input_file, options.pop(util.OUTPUT_FILE, None), keep_name=keep_name, **options))
 
     util.process_input_files(kwargs, process)
 

@@ -32,10 +32,11 @@ import os
 import platform
 import subprocess
 import tempfile
+import mediatools.exceptions as ex
 import mediatools.utilities as util
 import mediatools.videofile as video
 import utilities.file as fil
-from mediatools import log
+from mediatools import backups, log
 
 
 def has_vidstab() -> bool:
@@ -72,14 +73,43 @@ def stabilize(
     zoom: int = 0,
     optzoom: int = 1,
     sharpen: bool = True,
+    keep_name: bool = False,
     **kwargs: object,
 ) -> str:
     """Stabilize a video file using a two-pass libvidstab pipeline.
 
     Falls back to FFmpeg's deshake filter when libvidstab is not available.
-    Returns the path of the stabilized output file.
+    Returns the path of the stabilized output file: <original>.stabilized.<ext> by default. With keep_name, it has the name of the original,
+    which is renamed <original>.before_stabilize.<ext> (unless the format is changed), with a number after the postfix if the original
+    already has backups.
     """
-    output = util.format_output_file_name(output, filename, "stabilized", kwargs.get("format"))
+    if keep_name and output is not None:
+        raise ex.InputError("An output file can't be given with keepName", "stabilize")
+    generated = _stabilize(
+        filename,
+        util.format_output_file_name(output, filename, "stabilized", kwargs.get("format")),
+        shakiness=shakiness,
+        smoothing=smoothing,
+        zoom=zoom,
+        optzoom=optzoom,
+        sharpen=sharpen,
+        **kwargs,
+    )
+    return backups.replace_original(filename, generated, backups.STABILIZE) if keep_name else generated
+
+
+def _stabilize(
+    filename: str,
+    output: str,
+    *,
+    shakiness: int = 8,
+    smoothing: int = 30,
+    zoom: int = 0,
+    optzoom: int = 1,
+    sharpen: bool = True,
+    **kwargs: object,
+) -> str:
+    """Stabilizes a video file in a given output file, see stabilize()"""
 
     if not has_vidstab():
         log.logger.warning("libvidstab not found in FFmpeg — falling back to deshake filter")
@@ -152,15 +182,19 @@ def main() -> None:
         help="Skip the unsharp-mask pass applied after stabilization",
     )
     video.add_format_arg(parser)
-    kwargs = util.parse_media_args(parser, input_type=fil.FileType.VIDEO_FILE)
-
-    input_files = kwargs[util.INPUT_FILES]
+    backups.add_restore_arg(parser)
+    kwargs = util.parse_media_args(parser, expand_inputs=False)
+    if kwargs.pop("restore", False):
+        backups.restore(kwargs[util.INPUT_FILES], backups.STABILIZE)
+        return
+    input_files = backups.expand_inputs(kwargs[util.INPUT_FILES], fil.FileType.VIDEO_FILE)
     stab_kwargs = {
         "shakiness": kwargs.get("shakiness", 8),
         "smoothing": kwargs.get("smoothing", 30),
         "zoom": kwargs.get("zoom", 0),
         "optzoom": kwargs.get("optzoom", 1),
         "sharpen": kwargs.get("sharpen", True),
+        "keep_name": kwargs.get("keepName", False),
     }
     if kwargs.get("format"):
         stab_kwargs["format"] = kwargs["format"]

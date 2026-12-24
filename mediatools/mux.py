@@ -29,6 +29,7 @@ from mediatools import log
 import utilities.file as fil
 import mediatools.videofile as video
 import mediatools.utilities as util
+from mediatools import backups
 
 
 def main() -> None:
@@ -37,11 +38,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Multiplexes a video file with several audio tracks")
     util.add_input_args(parser, "List of files to mux", required=False)
     util.add_output_args(parser, "Output file to generate")
+    parser.add_argument("--keepName", action="store_true", help="The new file has the name of the video, which is kept as <video>.before_mux.<ext>")
+    backups.add_restore_arg(parser)
     util.add_verbosity_arg(parser)
     util.add_hw_accel_arg(parser)
-    kwargs = util.parse_media_args(parser)
-
-    afiles = kwargs.pop(util.INPUT_FILES)
+    kwargs = util.parse_media_args(parser, expand_inputs=False)
+    if kwargs.pop("restore", False):
+        backups.restore(kwargs[util.INPUT_FILES], backups.MUX)
+        return
+    afiles = backups.expand_inputs(kwargs.pop(util.INPUT_FILES), (fil.FileType.VIDEO_FILE, fil.FileType.AUDIO_FILE))
     vfile = None
     for f in afiles.copy():
         if fil.is_video_file(f):
@@ -53,7 +58,7 @@ def main() -> None:
         sys.exit(2)
     log.logger.info("Muxing audio files %s in video file %s", str(afiles), vfile)
     videofile = video.VideoFile(vfile)
-    output = videofile.add_audio_tracks(*afiles, out_file=kwargs.get(util.OUTPUT_FILE, None))
+    output = videofile.add_audio_tracks(*afiles, out_file=kwargs.get(util.OUTPUT_FILE, None), keep_name=kwargs.get("keepName", False))
     util.generated_file(output)
 
 

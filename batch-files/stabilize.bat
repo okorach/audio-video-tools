@@ -19,4 +19,4 @@
 ::
 
 setlocal enabledelayedexpansion
-videotool stabilize -i %* --shakiness 8 --smoothing 30
+videotool stabilize -i %* --shakiness 8 --smoothing 30 --keepName
