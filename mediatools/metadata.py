@@ -30,6 +30,7 @@
 import mediatools.utilities as util
 import mediatools.videofile as video
 import utilities.file as fil
+from mediatools import backups
 
 
 def main() -> None:
@@ -42,12 +43,18 @@ def main() -> None:
     parser.add_argument(
         "--language", required=False, nargs="+", help='Languages of tracks, eg "0:fre:Francais sans sous-title" "1:eng:English with music"'
     )
-    kwargs = util.parse_media_args(parser, input_type=fil.FileType.VIDEO_FILE)
+    backups.add_restore_arg(parser)
+    kwargs = util.parse_media_args(parser, input_type=fil.FileType.VIDEO_FILE, expand_inputs=False)
+    if kwargs.pop("restore", False):
+        backups.restore(kwargs[util.INPUT_FILES], backups.METADATA)
+        return
+    kwargs[util.INPUT_FILES] = backups.expand_inputs(kwargs[util.INPUT_FILES], fil.FileType.VIDEO_FILE)
 
     def process(inputfile: str, options: dict) -> None:
         """Adds metadata to one video file"""
         if fil.is_video_file(inputfile):
-            output = video.VideoFile(inputfile).add_metadata(**options)
+            keep_name = options.pop("keepName", False)
+            output = video.VideoFile(inputfile).add_metadata(options.pop(util.OUTPUT_FILE, None), keep_name, **options)
             util.generated_file(output)
         else:
             raise ValueError(f"File {inputfile} is not a video file")

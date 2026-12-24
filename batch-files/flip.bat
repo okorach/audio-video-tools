@@ -21,4 +21,4 @@
 setlocal enabledelayedexpansion
 set direction=leftright
 set /p direction=Flip direction [leftright, topbottom] (default leftright) ? 
-videotool flip -i %* --direction !direction! --quality high
+videotool flip -i %* --direction !direction! --quality high --keepName

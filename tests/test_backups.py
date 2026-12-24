@@ -20,14 +20,17 @@
 
 """Tests of the backups of the files modified in place and of --restore"""
 
+import contextlib
 import os
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
 import mediatools.audio_denoise as dn
-from mediatools import backups, tools
+import mediatools.exceptions as ex
+from mediatools import backups, stabilize, tools
 import mediatools.utilities as util
 import mediatools.videofile as video
 import utilities.file as fil
@@ -52,6 +55,10 @@ def contents(folder: Path) -> dict[str, str]:
     [
         ("a.before_volume.mp3", True),
         ("a.before_volume.2.mp3", True),
+        ("a.before_metadata.mp4", True),
+        ("a.before_mux.2.mp4", True),
+        ("a.before_reverse.mp4", True),
+        ("a.before_stabilize.3.mp4", True),
         ("a.before_r90.mp4", True),
         ("a.before_r-90.2.mp4", True),
         ("a.before_flip_topbottom.mp4", True),
@@ -182,6 +189,10 @@ def test_expand_inputs_with_only_backups(tmp_path: Path) -> None:
         (tools.videotool, "rotate", "before_r270"),
         (tools.videotool, "flip", "before_flip_topbottom"),
         (tools.videotool, "volume", "before_volume"),
+        (tools.videotool, "metadata", "before_metadata"),
+        (tools.videotool, "mux", "before_mux"),
+        (tools.videotool, "reverse", "before_reverse"),
+        (tools.videotool, "stabilize", "before_stabilize"),
         (tools.audiotool, "denoise", "before-denoise"),
         (tools.audiotool, "volume", "before_volume"),
     ],
@@ -224,3 +235,79 @@ def test_rotate_keep_name_twice_then_restore(short_video: str, tmp_path: Path) -
     backups.restore([str(tmp_path)], ROTATE)
     assert [f.name for f in tmp_path.iterdir()] == ["clip.mp4"]
     assert clip.read_bytes() == original
+
+
+def test_metadata_keep_name_then_restore(short_video: str, tmp_path: Path) -> None:
+    """Real ffmpeg: the metadata are added to a file with the name of the original, kept as .before_metadata, which --restore puts back"""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(Path(short_video).read_bytes())
+    original = clip.read_bytes()
+    result = video.VideoFile(str(clip)).add_metadata(keep_name=True, author="John Doe", copyright="JDoe Corp")
+    assert result == str(clip)
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["clip.before_metadata.mp4", "clip.mp4"]
+    assert (tmp_path / "clip.before_metadata.mp4").read_bytes() == original
+    vid = video.VideoFile(str(clip))
+    vid.get_video_specs()
+    assert vid.copyright == "© JDoe Corp"
+    backups.restore([str(tmp_path)], backups.METADATA)
+    assert [f.name for f in tmp_path.iterdir()] == ["clip.mp4"]
+    assert clip.read_bytes() == original
+
+
+def test_metadata_output_file_and_keep_name(short_video: str, tmp_path: Path) -> None:
+    """The output file is used, and can't be combined with keepName"""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(Path(short_video).read_bytes())
+    assert video.VideoFile(str(clip)).add_metadata(str(tmp_path / "out.mp4"), author="x") == str(tmp_path / "out.mp4")
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["clip.mp4", "out.mp4"]
+    with pytest.raises(ex.InputError):
+        video.VideoFile(str(clip)).add_metadata(str(tmp_path / "out2.mp4"), True, author="x")
+
+
+def test_mux_keep_name_then_restore(short_video: str, short_audio: str, tmp_path: Path) -> None:
+    """Real ffmpeg: the audio track is added to a file with the name of the video, kept as .before_mux, which --restore puts back"""
+    clip, sound = tmp_path / "clip.mp4", tmp_path / Path(short_audio).name
+    clip.write_bytes(Path(short_video).read_bytes())
+    sound.write_bytes(Path(short_audio).read_bytes())
+    original = clip.read_bytes()
+    argv = ["videotool", "mux", "-i", str(clip), str(sound), "--keepName"]
+    with mock.patch("sys.argv", argv), contextlib.suppress(SystemExit):
+        tools.videotool()
+    assert sorted(f.name for f in tmp_path.iterdir()) == sorted(["clip.before_mux.mp4", "clip.mp4", sound.name])
+    assert (tmp_path / "clip.before_mux.mp4").read_bytes() == original
+    assert clip.read_bytes() != original
+    backups.restore([str(clip)], backups.MUX)
+    assert clip.read_bytes() == original
+    assert sorted(f.name for f in tmp_path.iterdir()) == sorted(["clip.mp4", sound.name])
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "tool"),
+    [
+        ("reverse", backups.REVERSE, lambda f, out=None, **kw: video.reverse(f, out, hw_accel="off", **kw)),
+        ("stabilize", backups.STABILIZE, lambda f, out=None, **kw: stabilize.stabilize(f, out, hw_accel="off", **kw)),
+    ],
+)
+def test_reverse_and_stabilize_keep_name_then_restore(short_video: str, tmp_path: Path, name: str, kind: str, tool: Callable) -> None:
+    """Real ffmpeg: the new video has the name of the original, kept as .before_<tool>, and --restore puts it back"""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(Path(short_video).read_bytes())
+    original = clip.read_bytes()
+    assert tool(str(clip), keep_name=True) == str(clip)
+    assert sorted(f.name for f in tmp_path.iterdir()) == [f"clip.before_{name}.mp4", "clip.mp4"]
+    assert (tmp_path / f"clip.before_{name}.mp4").read_bytes() == original
+    assert clip.read_bytes() != original
+    with pytest.raises(ex.InputError):
+        tool(str(clip), str(tmp_path / "out.mp4"), keep_name=True)
+    backups.restore([str(tmp_path)], kind)
+    assert [f.name for f in tmp_path.iterdir()] == ["clip.mp4"]
+    assert clip.read_bytes() == original
+
+
+def test_keep_name_with_another_format_keeps_the_original(short_video: str, tmp_path: Path) -> None:
+    """When the format changes the new file has another extension: the original is not renamed"""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(Path(short_video).read_bytes())
+    result = video.reverse(str(clip), keep_name=True, format="mkv", hw_accel="off")
+    assert result == str(tmp_path / "clip.mkv")
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["clip.mkv", "clip.mp4"]

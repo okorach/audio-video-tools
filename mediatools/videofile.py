@@ -406,8 +406,12 @@ class VideoFile(media.MediaFile):
             set_creation_date(out_file, creation_date)
         return out_file
 
-    def add_metadata(self, **metadatas: object) -> str:
-        """Adds metadata (author, year, copyright, title, language...) to the video, in a new file. Returns the name of the new file"""
+    def add_metadata(self, output: str | None = None, keep_name: bool = False, **metadatas: object) -> str:
+        """Adds metadata (author, year, copyright, title, language...) to the video, in a new file. Returns the name of the new file.
+        The new file is <original>.meta.<ext> unless an output file is given. With keep_name, it has the name of the original, which is
+        renamed <original>.before_metadata.<ext>, with a number after the postfix if the original already has backups (see backups.next_name())"""
+        if keep_name and output is not None:
+            raise ex.InputError("An output file can't be given with keepName", "metadata")
         # ffmpeg -i in.mp4 -vcodec copy -c:a copy -map 0 -metadata year=<year>
         # -metadata copyright="(c) O. Korach <year>"  -metadata author="Olivier Korach"
         # -metadata:s:a:0 language=fre -metadata:s:a:0 title="Avec musique"
@@ -438,8 +442,12 @@ class VideoFile(media.MediaFile):
                     track, value = m.split(":", maxsplit=2)
                     options.append(filters.metadata("language", value, track))
 
-        output_file = util.add_postfix(self.filename, "meta")
+        output_file = output or util.add_postfix(self.filename, "meta")
         util.run_ffmpeg(f'-i "{self.filename}" -map 0 {filters.format_options(options)} "{output_file}"', self.duration)
+        if keep_name:
+            fil.rename(self.filename, backups.next_name(self.filename, backups.METADATA))
+            fil.rename(output_file, self.filename)
+            return self.filename
         return output_file
 
     def add_stream_property(self, stream_index: int | str, prop: str, value: str | None = None) -> str:
@@ -467,12 +475,20 @@ class VideoFile(media.MediaFile):
         """Sets the year of the video, in a new file. Returns the name of the new file"""
         return self.add_metadata(year=year)
 
-    def add_audio_tracks(self, *audio_files: str, out_file: str | None = None) -> str:
-        """Adds audio tracks from audio files to the video, without re-encoding. Returns the name of the new file"""
+    def add_audio_tracks(self, *audio_files: str, out_file: str | None = None, keep_name: bool = False) -> str:
+        """Adds audio tracks from audio files to the video, without re-encoding. Returns the name of the new file.
+        The new file is <original>.muxed.<ext> unless an output file is given. With keep_name, it has the name of the original, which is
+        renamed <original>.before_mux.<ext>, with a number after the postfix if the original already has backups (see backups.next_name())"""
+        if keep_name and out_file is not None:
+            raise ex.InputError("An output file can't be given with keepName", "mux")
         maps = " ".join([f"-map {i}" for i in range(len(audio_files) + 1)])
         inputs = " ".join([f'-i "{file}"' for file in [self.filename, *audio_files]])
         out_file = util.automatic_output_file_name(outfile=out_file, infile=self.filename, postfix="muxed")
         util.run_ffmpeg(f'{inputs} {maps} -dn -codec copy "{out_file}"', self.duration)
+        if keep_name:
+            fil.rename(self.filename, backups.next_name(self.filename, backups.MUX))
+            fil.rename(out_file, self.filename)
+            return self.filename
         return out_file
 
     def set_author(self, author: str) -> None:
@@ -1148,7 +1164,6 @@ def __filter_video__(filename: str, output: str | None, postfix: str, keep_name:
     with a number after the postfix if the original already has backups (see backups.next_name())"""
     if keep_name and output is not None:
         raise ex.InputError("An output file can't be given with keepName", postfix)
-    ext = fil.extension(filename)
     target = util.format_output_file_name(output, filename, postfix, kwargs.get(opt.Option.FORMAT))
     source = VideoFile(filename)
     if kwargs.get(opt.Option.VCODEC) is None:
@@ -1157,11 +1172,9 @@ def __filter_video__(filename: str, output: str | None, postfix: str, keep_name:
         if source_codec is not None:
             kwargs[opt.Option.VCODEC] = source_codec
     generated = source.encode(target_file=target, **kwargs)
-    if keep_name and fil.extension(generated).lower() == ext.lower():
+    if keep_name:
         # When the format is changed the generated file has another name than the original, which is not renamed
-        fil.rename(filename, backups.next_name(filename, f"before_{postfix}"))
-        fil.rename(generated, filename)
-        generated = filename
+        generated = backups.replace_original(filename, generated, f"before_{postfix}")
     return generated
 
 
@@ -1190,11 +1203,16 @@ def flip(filename: str, output: str | None = None, direction: str | None = None,
     return __filter_video__(filename, output, f"flip_{flip_direction}", keep_name, flip=flip_direction, **kwargs)
 
 
-def reverse(filename: str, output: str | None = None, mute: bool = True, **kwargs: object) -> str:
-    """Reverses a video, in a new file. Returns the name of the new file"""
+def reverse(filename: str, output: str | None = None, mute: bool = True, keep_name: bool = False, **kwargs: object) -> str:
+    """Reverses a video, in a new file. Returns the name of the new file.
+    The new file is <original>.reverse.<ext> by default. With keep_name, it has the name of the original, which is renamed
+    <original>.before_reverse.<ext> (unless the format is changed), with a number after the postfix if the original already has backups"""
+    if keep_name and output is not None:
+        raise ex.InputError("An output file can't be given with keepName", "reverse")
     kwargs["hw_accel"] = False  # Reverse filter not compatible with HW accel
     output = util.format_output_file_name(output, filename, "reverse", kwargs.get(opt.Option.FORMAT))
-    return VideoFile(filename).encode(reverse=True, target_file=output, mute=mute, **kwargs)
+    generated = VideoFile(filename).encode(reverse=True, target_file=output, mute=mute, **kwargs)
+    return backups.replace_original(filename, generated, backups.REVERSE) if keep_name else generated
 
 
 def color_enhance(

@@ -28,6 +28,10 @@ The tools that modify a file in place keep the former one as a backup, next to i
 | `videotool rotate` ([rotate](videotool-rotate.md)) | `<file>.before_r<angle>.<ext>` | `--keepName` |
 | `videotool flip` ([flip](videotool-flip.md)) | `<file>.before_flip_<direction>.<ext>` | `--keepName` |
 | `audiotool denoise` ([denoise](audiotool-denoise.md)) | `<file>.before-denoise.<ext>` | `--keepName` |
+| `videotool metadata` ([metadata](videotool-metadata.md)) | `<file>.before_metadata.<ext>` | `--keepName` |
+| `videotool mux` ([mux](videotool-mux.md)) | `<file>.before_mux.<ext>` | `--keepName` |
+| `videotool reverse` | `<file>.before_reverse.<ext>` | `--keepName` |
+| `videotool stabilize` | `<file>.before_stabilize.<ext>` | `--keepName` |
 
 No backup is ever overwritten: the next backups of a file, whatever the tool, are numbered (`<file>.before_r90.2.<ext>`, `.3`...) in the order
 of the modifications. When a tool processes a directory, the backups it contains are ignored.
@@ -37,6 +41,10 @@ of the modifications. When a tool processes a directory, the backups it contains
 ```bash
 videotool rotate -i E:\Videos --restore
 videotool flip -i clip.mp4 --restore
+videotool metadata -i clip.mp4 --restore
+videotool mux -i clip.mp4 --restore
+videotool reverse -i clip.mp4 --restore
+videotool stabilize -i clip.mp4 --restore
 audiotool volume -i E:\Musique --restore
 audiotool denoise -i interview.mp3 --restore
 ```

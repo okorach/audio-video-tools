@@ -46,4 +46,4 @@ set options=--method !method! --level !level! --noise-floor !noise_floor! --keep
 if defined cutoff set options=!options! --cutoff !cutoff!
 if defined reduction set options=!options! --reduction !reduction!
 :run
-audiotool denoise -i %* !options!
+audiotool denoise -i %* !options! --keepName

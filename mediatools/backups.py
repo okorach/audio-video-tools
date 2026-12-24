@@ -20,9 +20,10 @@
 
 """Backups of the files that the tools modify in place, and their restoration.
 
-A tool that modifies a file keeps the former one as <name>.<kind>.<ext>, kind being before_volume, before_r<angle>,
-before_flip_<direction> or before-denoise. The next backups of the same file, whatever the tool, are numbered
-<name>.<kind>.2.<ext>, .3... so that the order of the modifications is known and they can be undone in reverse order."""
+A tool that modifies a file keeps the former one as <name>.<kind>.<ext>, kind being before_volume, before_metadata, before_mux,
+before_reverse, before_stabilize, before_r<angle>, before_flip_<direction> or before-denoise. The next backups of the same file,
+whatever the tool, are numbered <name>.<kind>.2.<ext>, .3... so that the order of the modifications is known and they can be undone in reverse order.
+"""
 
 import argparse
 import os
@@ -38,10 +39,15 @@ VOLUME: str = "before_volume"
 ROTATE: str = "before_r"  # Followed by the angle
 FLIP: str = "before_flip_"  # Followed by the direction
 DENOISE: str = "before-denoise"
+METADATA: str = "before_metadata"
+MUX: str = "before_mux"
+REVERSE: str = "before_reverse"
+STABILIZE: str = "before_stabilize"
 
 # The .bak.<n> suffix is the one given by former versions to the backup replaced by a new one of the same name
 _NAME_RE: re.Pattern = re.compile(
-    r"^(?P<stem>.+)\.(?P<kind>before_volume|before_r-?\d+|before_flip_(?:leftright|topbottom)|before-denoise)"
+    r"^(?P<stem>.+)\.(?P<kind>before_volume|before_metadata|before_mux|before_reverse|before_stabilize|"
+    r"before_r-?\d+|before_flip_(?:leftright|topbottom)|before-denoise)"
     r"(?:\.(?P<seq>\d+)|\.bak\.(?P<bak>\d+))?(?P<ext>\.[^.]+)$",
     re.IGNORECASE,
 )
@@ -98,6 +104,17 @@ def next_name(filename: str, kind: str) -> str:
         if not os.path.exists(name):
             return name
         seq += 1
+
+
+def replace_original(filename: str, generated: str, kind: str) -> str:
+    """Gives to a generated file the name of the file it comes from, which is kept as a backup of the kind (see next_name()).
+    Nothing is done if the generated file has another extension (the format was changed): the original keeps its name.
+    Returns the name of the generated file"""
+    if os.path.splitext(generated)[1].lower() != os.path.splitext(filename)[1].lower():
+        return generated
+    Path(filename).replace(next_name(filename, kind))
+    Path(generated).replace(filename)
+    return filename
 
 
 def expand_inputs(inputs: list[str], input_type: str | tuple[str, ...]) -> list[str]:

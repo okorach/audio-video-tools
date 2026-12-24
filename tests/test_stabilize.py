@@ -97,7 +97,7 @@ def test_stabilize_two_passes() -> None:
 def test_stabilize_without_sharpening_to_the_given_output() -> None:
     """Stabilize without sharpening to the given output"""
     with mock.patch.object(stab, "has_vidstab", return_value=True), mock.patch("mediatools.utilities.run_ffmpeg") as run:
-        output = stab.stabilize("clip.mp4", output="out.mp4", sharpen=False)
+        output = stab.stabilize("clip.mp4", output="out.mp4", sharpen=False, keep_name=False)
     assert output == "out.mp4"
     assert "unsharp" not in run.call_args_list[1].args[0]
 
@@ -146,13 +146,13 @@ def run_main(*args: str) -> None:
 def test_main_defaults(cli: mock.MagicMock) -> None:
     """Main defaults"""
     run_main("-i", "a.mp4")
-    cli.assert_called_once_with("a.mp4", output=None, shakiness=8, smoothing=30, zoom=0, optzoom=1, sharpen=True)
+    cli.assert_called_once_with("a.mp4", output=None, shakiness=8, smoothing=30, zoom=0, optzoom=1, sharpen=True, keep_name=False)
 
 
 def test_main_options(cli: mock.MagicMock) -> None:
     """Main options"""
     run_main("-i", "a.mp4", "-o", "out.mp4", "--shakiness", "3", "--smoothing", "12", "--zoom", "4", "--optzoom", "0", "--no-sharpen")
-    cli.assert_called_once_with("a.mp4", output="out.mp4", shakiness=3, smoothing=12, zoom=4, optzoom=0, sharpen=False)
+    cli.assert_called_once_with("a.mp4", output="out.mp4", shakiness=3, smoothing=12, zoom=4, optzoom=0, sharpen=False, keep_name=False)
 
 
 def test_main_several_files_ignore_the_output_name(cli: mock.MagicMock) -> None:
@@ -164,4 +164,4 @@ def test_main_several_files_ignore_the_output_name(cli: mock.MagicMock) -> None:
 def test_main_format(cli: mock.MagicMock) -> None:
     """The format option is passed to the stabilization"""
     run_main("-i", "a.mp4", "--format", "mkv")
-    cli.assert_called_once_with("a.mp4", output=None, shakiness=8, smoothing=30, zoom=0, optzoom=1, sharpen=True, format="mkv")
+    cli.assert_called_once_with("a.mp4", output=None, shakiness=8, smoothing=30, zoom=0, optzoom=1, sharpen=True, keep_name=False, format="mkv")
