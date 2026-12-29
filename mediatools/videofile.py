@@ -72,6 +72,19 @@ def parse_crop_box(box: str | None) -> tuple[str, str]:
     return parts[0].strip(), parts[1].strip()
 
 
+def _video_stream_bitrate(stream: dict) -> int | None:
+    """Returns the bitrate of the video stream, falling back to Matroska track statistics when available"""
+    tags = {key.upper(): value for key, value in stream.get("tags", {}).items()}
+    for value in (stream.get("bit_rate"), tags.get("BPS"), tags.get("BPS-ENG")):
+        try:
+            bitrate = int(value)
+        except (TypeError, ValueError):
+            continue
+        if bitrate > 0:
+            return bitrate
+    return None
+
+
 FFMPEG_CLASSIC_FMT: str = '-i "{0}" {1} "{2}"'
 
 
@@ -122,12 +135,7 @@ class VideoFile(media.MediaFile):
         _ = self.get_fps(stream)
         _ = self.get_video_codec(stream)
         _ = self.get_pixel_aspect_ratio(stream)
-        self.video_bitrate = int(stream.get("bit_rate", 0))
-        if self.video_bitrate == 0:
-            try:
-                self.video_bitrate = self.specs["format"]["bit_rate"]
-            except KeyError:
-                log.logger.error("Can't find video_bitrate in %s", str(self.specs))
+        self.video_bitrate = _video_stream_bitrate(stream)
         self.duration = round(float(stream.get("duration", 0)), 3)
         if math.isclose(self.duration, 0.0):
             log.logger.error("Can't find duration in %s", str(stream))
@@ -864,8 +872,10 @@ def concat(target_file: str, file_list: list[str], with_audio: bool = True, hw_a
         out_codec = "libx265"
 
     cmd = f'{files_str} -filter_complex "{cmplx}" {mapping} -s "{first.resolution!s}"'
-    cmd += f' -vcodec "{out_codec}" -b:v "{first.video_bitrate!s}" "{target_file}"'
-    util.run_ffmpeg(cmd.strip(), total_duration)
+    cmd += f' -vcodec "{out_codec}"'
+    if first.video_bitrate:
+        cmd += f' -b:v "{first.video_bitrate}"'
+    util.run_ffmpeg(f'{cmd} "{target_file}"', total_duration)
     return target_file
 
 
