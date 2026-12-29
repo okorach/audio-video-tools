@@ -48,6 +48,15 @@ def test_main_with_output(short_video: str, tmp_path: Path, monkeypatch: pytest.
     assert abs(2 * video.VideoFile(short_video).duration - video.VideoFile(output).duration) < 0.1
 
 
+def test_concat_without_video_bitrate(short_video: str) -> None:
+    """Concat leaves the bitrate up to the encoder when the video stream bitrate is unknown"""
+    first = video.VideoFile(short_video)
+    first.video_bitrate = None
+    with patch.object(video, "VideoFile", return_value=first), patch.object(util, "run_ffmpeg") as run:
+        video.concat(TMP1, [short_video, short_video], hw_accel="off")
+    assert "-b:v" not in run.call_args.args[0]
+
+
 def test_main_help() -> None:
     """Main help"""
     with patch.object(sys, "argv", ["videotool", "concat", "-h"]):

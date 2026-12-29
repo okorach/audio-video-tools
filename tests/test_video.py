@@ -56,6 +56,28 @@ def test_video_specs() -> None:
     assert specs["streams"][0]["codec_name"] == "h264"
 
 
+@pytest.mark.parametrize(
+    ("stream_specs", "expected"),
+    [
+        ({"bit_rate": "500000", "tags": {"BPS": "400000"}}, 500000),
+        ({"tags": {"BPS": "400000"}}, 400000),
+        ({"bit_rate": "0", "tags": {"BPS-eng": "300000"}}, 300000),
+        ({"bit_rate": "N/A", "tags": {"BPS": "unknown"}}, None),
+        ({"bit_rate": "-1"}, None),
+        ({}, None),
+    ],
+)
+def test_video_stream_bitrate(stream_specs: dict, expected: int | None) -> None:
+    """The video bitrate only comes from the video stream, even when the container bitrate is known"""
+    v = video.VideoFile(FILE)
+    stream = v.specs["streams"][0]
+    stream.pop("bit_rate", None)
+    stream.update(stream_specs)
+    v.get_video_specs()
+    assert v.bitrate == int(v.specs["format"]["bit_rate"])
+    assert v.get_properties()["vbitrate"] == expected
+
+
 def test_ffmpeg_cmdline() -> None:
     """Ffmpeg cmdline"""
     cmd1 = "-c:a libmp3lame -vn -b:a 192k -map_metadata 0 -id3v2_version 3 -write_id3v1 1"
