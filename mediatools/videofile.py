@@ -124,8 +124,20 @@ class VideoFile(media.MediaFile):
         _ = self.get_pixel_aspect_ratio(stream)
         self.video_bitrate = int(stream.get("bit_rate", 0))
         if self.video_bitrate == 0:
+            tags = stream.get("tags") or {}
+            tag_bps = tags.get("BPS") or tags.get("BPS-eng")
+            if tag_bps is not None:
+                self.video_bitrate = int(tag_bps)
+        if self.video_bitrate == 0:
             try:
-                self.video_bitrate = self.specs["format"]["bit_rate"]
+                total_bitrate = int(self.specs["format"]["bit_rate"])
+                audio_bitrate = 0
+                for s in self.specs.get("streams", []):
+                    if s.get("codec_type") == "audio":
+                        a_bps = s.get("bit_rate") or (s.get("tags") or {}).get("BPS") or (s.get("tags") or {}).get("BPS-eng")
+                        if a_bps is not None:
+                            audio_bitrate += int(a_bps)
+                self.video_bitrate = total_bitrate - audio_bitrate if total_bitrate > audio_bitrate else total_bitrate
             except KeyError:
                 log.logger.error("Can't find video_bitrate in %s", str(self.specs))
         self.duration = round(float(stream.get("duration", 0)), 3)
